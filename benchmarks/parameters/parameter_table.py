@@ -251,6 +251,7 @@ PARAMETERS: list[tuple[str, str, str, str]] = [
 # Public constants of MODULES that are not parameters of the method.
 EXCLUDED = {
     "KNOWN_ADAPTERS_RC": "reverse complements of KNOWN_ADAPTERS, derived from it",
+    "FULL_ADAPTERS": "used only by the adapter warning of the detect CLI; changes no output",
 }
 
 # extract passes no error rate or overlap to cutadapt: its defaults apply.

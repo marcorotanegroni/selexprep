@@ -8,7 +8,7 @@ demo="$(dirname "$0")/demo_public"
 mkdir -p "$demo"
 printf 'accession\nPRJNA615076\n' >"$demo/accessions.tsv"
 
-selexprep run "$demo/accessions.tsv" --outdir "$demo/out" --resume
+selexprep run "$demo/accessions.tsv" --outdir "$demo/out" --resume --stop-on-error
 
 echo
 echo "Done. Key outputs to look at:"

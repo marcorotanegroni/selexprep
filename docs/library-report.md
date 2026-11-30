@@ -38,7 +38,10 @@ Sequencing adapters seen (TruSeq, Nextera, …), recorded as counts and never
 used to discard reads. A primer candidate that **starts with** a known adapter
 is dropped. When the reads run past the construct, a called constant can still
 end in the adapter, or be the adapter after a base or two of the real constant;
-`detect` prints a warning when a called primer contains one.
+`detect` prints a warning when a called primer shares 13 or more bases with a
+known adapter. Check the call against your design all the same: an
+`n_length_mode` longer than your random region also means the reads run into
+the adapter. A large `known_adapter_hits` means the same.
 
 ### Quality + N-region
 - `match_rate_5p/3p`, `position_consistency_5p/3p` — how cleanly each constant

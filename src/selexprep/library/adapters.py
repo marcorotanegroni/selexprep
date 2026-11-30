@@ -63,6 +63,15 @@ KNOWN_ADAPTERS_RC: dict[str, str] = {
 }
 
 
+# Full adapter sequences, used only by :func:`known_adapter_within` to warn
+# when a called constant is adapter read-through. The probes above, and the
+# ``known_adapter_hits`` counts built on them, do not change.
+FULL_ADAPTERS: dict[str, str] = {
+    "TRUSEQ_R1": "AGATCGGAAGAGCACACGTCTGAACTCCAGTCAC",
+    "NEXTERA": "CTGTCTCTTATACACATCTCCGAGCCCACGAGAC",
+}
+
+
 # Default probe length: first ``k`` bp of an adapter is the canonical
 # "matches the start of an adapter" signal used by both
 # ``count_adapter_hits`` (substring scan over all reads) and
@@ -93,20 +102,22 @@ def matches_known_adapter_prefix(
 
 
 def known_adapter_within(primer: str | None, k: int = ADAPTER_PROBE_K) -> str | None:
-    """Name of a known adapter whose ``k``-base probe lies anywhere in ``primer``.
+    """Name of a known adapter that shares a ``k``-base stretch with ``primer``.
 
     :func:`matches_known_adapter_prefix` only looks at the start of a
     candidate. When reads run past the construct into the adapter, the called
-    constant can instead end in the adapter, or be the adapter after a base or
-    two of the real constant; neither starts with it. This scan finds those
-    calls so ``detect`` can warn about them. Returns ``None`` when no probe
-    (forward or reverse complement) is in ``primer``.
+    constant can instead end in the adapter, or be the adapter starting a few
+    bases in; neither starts with the adapter prefix. This scan compares every
+    ``k``-mer of the full adapters in :data:`FULL_ADAPTERS` (forward and
+    reverse complement) with ``primer``, so ``detect`` can warn about those
+    calls. Returns ``None`` when no ``k``-mer is shared.
     """
     if not primer:
         return None
     upper = primer.upper()
-    for name, adapter in KNOWN_ADAPTERS.items():
-        if adapter[:k] in upper or KNOWN_ADAPTERS_RC[name][:k] in upper:
+    by_name = _FULL_ADAPTER_KMERS if k == ADAPTER_PROBE_K else _adapter_kmers(k)
+    for name, kmers in by_name.items():
+        if any(kmer in upper for kmer in kmers):
             return name
     return None
 
@@ -143,3 +154,16 @@ def count_adapter_hits(seqs: list[str], k: int = ADAPTER_PROBE_K) -> dict[str, i
             if fwd in upper or rev in upper:
                 hits[name] += 1
     return hits
+
+
+def _adapter_kmers(k: int) -> dict[str, frozenset[str]]:
+    out: dict[str, frozenset[str]] = {}
+    for name, adapter in FULL_ADAPTERS.items():
+        kmers: set[str] = set()
+        for seq in (adapter, reverse_complement(adapter)):
+            kmers.update(seq[i : i + k] for i in range(len(seq) - k + 1))
+        out[name] = frozenset(kmers)
+    return out
+
+
+_FULL_ADAPTER_KMERS = _adapter_kmers(ADAPTER_PROBE_K)

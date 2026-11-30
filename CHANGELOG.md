@@ -14,6 +14,38 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   read: the rate behind the warning compares letters, so each code counts as a
   mismatch. The warning now skips primers that carry ambiguity codes. Outputs
   are unchanged.
+- **The adapter warning of `detect` also covers a call that starts inside the
+  adapter.** With reads longer than the construct, the 3' call could begin a
+  few bases into the TruSeq adapter (`CGGAAGAGCACACGTCTG…`) and get `HIGH`
+  without a warning, because only the first 13 bases of each adapter were
+  checked. The check now looks for any 13 bases of the full TruSeq and Nextera
+  adapters. Only the warning changes: `known_adapter_hits` and the QC flags
+  use the same probes as before.
+- **`run --stop-on-error` exits 1 when it stops.** It halted at the first
+  failed accession but exited 0. Without the flag, `run` still exits 0 once
+  `run_summary.tsv` is written.
+- **The first `selexprep --help` no longer takes about 20 seconds.** matplotlib
+  is now imported only when `qc` draws its plots.
+
+### Documentation
+
+- README: Install covers Python 3.10 or newer in a virtual environment, the
+  "from versions: none" error on older Python, Bioconda and the BioContainers
+  image, and points R users to selexprepR. The documentation pages are linked
+  under the title.
+- README: preview an accession with `inspect` before `run`, with the download
+  size of the quick-start deposit; the catalog example warns about large
+  deposits and about the limits of `--target`; PRJNA321551 mixes simulated
+  runs with real ones.
+- README: where the outputs go after a primer override, with and without
+  `--rebuild`, and that `count` and `qc` must be run again afterwards. A
+  single-round override keeps status `MEDIUM`; the README said the cap no
+  longer applied.
+- README: the enrichment example finds the rounds by itself instead of
+  assuming rounds 0, 3 and 6, and the columns of `counts.parquet` are
+  described.
+- `docs/cli.md`: the round map format, and exit codes and output streams.
+  `docs/batch.md`: how to call the stages from Snakemake or Nextflow.
 
 ## [0.4.8] - 2026-11-21
 

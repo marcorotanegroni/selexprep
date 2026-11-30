@@ -27,12 +27,6 @@ import pandas as pd
 
 from selexprep.manifest import read_manifest_json
 from selexprep.qc.flags import Flag, compute_all_flags, write_flags_yaml
-from selexprep.qc.plots import (
-    plot_n_length_distribution,
-    plot_per_round_panel,
-    plot_primer_match_per_round,
-    plot_read_retention,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +135,15 @@ def run_qc(
     )
     flags_yaml_path = qc_outdir / "flags.yaml"
     write_flags_yaml(flags, flags_yaml_path)
+
+    # Imported here, not at module level: matplotlib builds its font cache on
+    # first import, which made the first `selexprep --help` take ~20 s.
+    from selexprep.qc.plots import (
+        plot_n_length_distribution,
+        plot_per_round_panel,
+        plot_primer_match_per_round,
+        plot_read_retention,
+    )
 
     plot_paths: list[Path] = []
     if trim_by_round:

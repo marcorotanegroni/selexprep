@@ -6,11 +6,18 @@ primers. Prefer a fully offline, hands-on version? See the [examples](examples.m
 
 ## Install
 
+selexprep needs Python 3.10 or newer (the system Python on macOS is 3.9).
+
 ```bash
-pip install selexprep        # pulls in cutadapt
+python3 -m venv selexprep-env
+source selexprep-env/bin/activate    # Windows: selexprep-env\Scripts\activate
+python3 -m pip install selexprep     # pulls in cutadapt
 ```
 
-Working from a clone? `uv pip install -e .` from the repo root.
+Or with Bioconda: `mamba install -c conda-forge -c bioconda selexprep`. A
+BioContainers image, `quay.io/biocontainers/selexprep`, is also available. The
+README's Install section covers the other routes. Working from a clone?
+`uv sync --extra dev` from the repo root.
 
 ## Preview, then run
 
@@ -22,6 +29,9 @@ selexprep inspect PRJNA615076
 printf "accession\nPRJNA615076\n" > accessions.tsv
 selexprep run accessions.tsv --outdir out
 ```
+
+PRJNA615076 is 11 paired-end rounds, about 300 MB from ENA, so expect several
+minutes; `run` prints its summary when it finishes.
 
 `run` chains `fetch → detect → extract → count → qc` for each accession and
 writes everything under `out/<accession>/`:
@@ -39,8 +49,8 @@ writes everything under `out/<accession>/`:
 `run` exists because per-deposit details vary — notably **paired-end** layout
 (R1 passed positionally, R2 via `--paired-r2`) and per-round file naming. To
 drive the individual commands (`detect`, `extract`, `count`, `qc`) on a small
-local dataset, see [`01_offline_toy_pipeline.ipynb`](examples.md); for every flag and the
-local `--round-map` contract, see the [CLI reference](cli.md).
+local dataset, see [`01_offline_toy_pipeline.ipynb`](examples.md); for every flag, see the
+[CLI reference](cli.md), and for the round map, its [format](cli.md#round-map).
 
 ## When inference is uncertain
 

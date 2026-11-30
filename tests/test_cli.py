@@ -526,6 +526,31 @@ def test_run_command_registers_resume_and_stop_on_error_options() -> None:
     assert result.exit_code == 0
 
 
+@pytest.mark.parametrize(("stop_on_error", "expected"), [(False, 0), (True, 1)])
+def test_run_exit_code_after_a_failed_accession(
+    tmp_path: Path, stop_on_error: bool, expected: int
+) -> None:
+    """A failed accession is recorded in run_summary.tsv; only --stop-on-error exits 1."""
+    from unittest.mock import patch
+
+    from selexprep.run import RunReport, RunRowReport
+
+    tsv = tmp_path / "accs.tsv"
+    tsv.write_text("accession\nPRJ_BAD\n", encoding="utf-8")
+    fake = RunReport(
+        accessions_tsv=tsv,
+        outdir=tmp_path / "out",
+        rows=[RunRowReport("PRJ_BAD", "FETCH_REFUSED", "inspect", notes="no rounds")],
+        summary_tsv=tmp_path / "out" / "run_summary.tsv",
+    )
+    args = ["run", str(tsv), "--outdir", str(tmp_path / "out")]
+    if stop_on_error:
+        args.append("--stop-on-error")
+    with patch("selexprep.run.run_batch", return_value=fake):
+        result = runner.invoke(app, args)
+    assert result.exit_code == expected
+
+
 # ===========================================================================
 # `detect` CLI command (Wired)
 # ===========================================================================

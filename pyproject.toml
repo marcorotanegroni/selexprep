@@ -65,7 +65,7 @@ docs = ["mkdocs-material >= 9.5", "mkdocstrings[python] >= 0.25"]
 [project.urls]
 Homepage = "https://github.com/marcorotanegroni/selexprep"
 Issues = "https://github.com/marcorotanegroni/selexprep/issues"
-Documentation = "https://github.com/marcorotanegroni/selexprep#readme"
+Documentation = "https://github.com/marcorotanegroni/selexprep/tree/main/docs"
 Changelog = "https://github.com/marcorotanegroni/selexprep/blob/main/CHANGELOG.md"
 
 [project.scripts]

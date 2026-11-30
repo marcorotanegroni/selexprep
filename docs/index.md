@@ -4,8 +4,9 @@
 
 > `selexprep` is not another aptamer-analysis suite. It is the missing accession-to-clean-library preprocessing layer, with primer inference, uncertainty reporting, random-region extraction, and reproducible outputs.
 
-!!! note "Install"
-    Install with `pip install selexprep`. Source and issues on [GitHub](https://github.com/marcorotanegroni/selexprep).
+> **Install:** `pip install selexprep` (Python 3.10 or newer), or
+> `mamba install -c conda-forge -c bioconda selexprep`. Source and issues on
+> [GitHub](https://github.com/marcorotanegroni/selexprep).
 
 ## Sections
 

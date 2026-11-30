@@ -791,7 +791,7 @@ def run(
     # downstream automation (CI, monitoring, the Tier 2 ``rule run_corpus``
     # under ``set -e``) depends on a clean exit when the summary was
     # written. Users who want fail-fast can pass ``--stop-on-error``,
-    # which also writes the summary before halting.
+    # which also writes the summary before halting, then exits 1.
     #
     # An empty input TSV (zero accessions) DOES still need to fail loudly
     # — that's an operator error, not "the audited corpus is messy".
@@ -803,6 +803,8 @@ def run(
             err=True,
         )
         raise typer.Exit(code=2)
+    if stop_on_error and n_failed:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

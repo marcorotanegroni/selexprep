@@ -41,6 +41,25 @@ Emits `OUT/library_report.json`. `--round-map` is required for local FASTQs
 detection: give it once per R2 file, one R2 per R1, and list the R2 files in the
 round map too. See the [LibraryReport reference](library-report.md).
 
+## Round map
+
+`detect` and `extract` take the round of each FASTQ from a round map: a
+tab-separated file with the header line `file<TAB>round_number` and one line per
+FASTQ, R1 and `--paired-r2` files alike.
+
+```text
+file	round_number
+round_00.fastq.gz	0
+round_01.fastq.gz	1
+```
+
+`file` is matched by file name only; any directory part is ignored, so input
+file names must be unique (if every round is in its own folder as `R1.fastq.gz`,
+link or copy them to distinct names first). Files that share a `round_number`
+are pooled into one `round_NN/`. You can write the file in a text editor, or
+save it from Excel as *Tab delimited text*. For fetched data, `fetch` writes it
+as `rounds.tsv`.
+
 ## `extract` — trim constants + extract the random region
 
 ```bash
@@ -50,10 +69,13 @@ selexprep extract FASTQ... --library-report report.json --round-map rounds.tsv -
 Trims via `cutadapt` and writes `round_NN/extracted.fasta.gz` (full inserts) or
 `partial_{5p,3p}_extracted*.fasta.gz` (single-side / split), plus
 `selexprep_manifest.json`. If `detect` returned `UNABLE_TO_INFER`, `extract`
-refuses unless you supply `--override-primer-*`. With overrides, outputs go to
-`OUT/overridden/` unless `--rebuild` is given; `--rebuild` writes them to `OUT`
+refuses unless you supply `--override-primer-*`. With `--override-primer-*` or
+`--extraction-mode`, outputs go to `OUT/overridden/` unless `--rebuild` is
+given: run `count` and `qc` on that folder. `--rebuild` writes them to `OUT`
 and, when `OUT` already holds an extraction, also writes `extract_diff.tsv`
-comparing the two.
+comparing the two. It does not replace `round_NN/counts.parquet` or `qc/` from
+the earlier extraction: run `count` for every round again, then `qc`. Without
+`--rebuild`, `extract` stops if its outputs already exist.
 
 Primers are written as they read in the FASTQ, left to right: the 3' primer is
 what follows the random region in the read. A primer override keeps the report's
@@ -86,13 +108,14 @@ and a depth-aware `flags.yaml`.
 ## `run` — batch driver
 
 ```bash
-selexprep run accessions.tsv --outdir OUT [--resume] [--stop-on-error] [--backend ena|auto]
+selexprep run accessions.tsv --outdir OUT [--resume] [--stop-on-error] [--backend ena|auto|kingfisher|sra] [--allow-manual-review] [--timeout-s 30]
 ```
 
 Runs the full chain per accession (TSV with an `accession` column), emitting
 `OUT/<accession>/…` plus a corpus-level `run_summary.tsv`. `--resume` skips completed accessions;
-by default per-accession failures are logged and skipped (`--stop-on-error` to
-halt). See the [batch tutorial](batch.md).
+by default per-accession failures are recorded in `run_summary.tsv` and the
+batch goes on; `--stop-on-error` halts at the first one and exits 1. See the
+[batch tutorial](batch.md).
 
 ## `catalog` — browse the bundled discovery catalog
 
@@ -102,3 +125,24 @@ selexprep catalog show <ACCESSION>     # full detail for one
 selexprep catalog version              # catalog snapshot id
 selexprep catalog refresh              # re-run the broad ENA discovery queries
 ```
+
+## Exit codes and output streams
+
+Summaries go to stdout; warnings and errors go to stderr.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The stage finished. |
+| 1 | A runtime failure: some downloads of `fetch` failed, `extract` found existing outputs without `--rebuild`, or `run --stop-on-error` stopped at a failed accession. |
+| 2 | Bad arguments or input refused before any work: a malformed round map, unreadable FASTQ, `fetch` refusing an accession with no round numbers, `extract` refusing an `UNABLE_TO_INFER` report. |
+
+Exit code 0 does not mean the data are usable:
+
+- `detect` exits 0 when it returns `UNABLE_TO_INFER`: read `status` from
+  `library_report.json`.
+- `extract` exits 0 when it kept few or no reads: compare `n_out` with `n_in`
+  in `OUT/trim_reports.json`, or look for `low_primer_match` in
+  `OUT/qc/flags.yaml`.
+- `run` exits 0 once `run_summary.tsv` is written, even if some accessions
+  failed: check its `status` column, or pass `--stop-on-error`.
+
