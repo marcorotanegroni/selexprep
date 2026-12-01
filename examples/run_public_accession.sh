@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Run selexprep end-to-end on one public SELEX accession.
-# Fetches FASTQs from ENA, so it needs network access.
+# Fetches FASTQs from ENA, so it needs network access. PRJNA615076 is 11
+# paired-end rounds, about 300 MB, so expect several minutes; `run` prints its
+# summary when it finishes. To preview the runs and file sizes first, with no
+# download:  selexprep inspect PRJNA615076
 # Usage:  bash examples/run_public_accession.sh
 set -euo pipefail
 

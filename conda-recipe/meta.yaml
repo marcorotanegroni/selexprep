@@ -3,9 +3,9 @@
 
 # Bioconda recipe for selexprep.
 #
-# This file is the recipe to submit to https://github.com/bioconda/bioconda-recipes
-# under recipes/selexprep/meta.yaml. It is kept here in-repo so the recipe is
-# versioned alongside the package.
+# This file mirrors recipes/selexprep/meta.yaml in
+# https://github.com/bioconda/bioconda-recipes, where selexprep is published.
+# The bioconda copy is authoritative: if the two differ, trust that one.
 #
 # The `sha256` below is the v0.4.8 PyPI sdist hash. To recompute on a version
 # bump, run:

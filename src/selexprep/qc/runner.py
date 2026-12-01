@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,6 +39,9 @@ class QcResult:
     flags: list[Flag] = field(default_factory=list)
     flags_yaml_path: Path | None = None
     plot_paths: list[Path] = field(default_factory=list)
+    # Rounds the manifest lists an extraction for but that have no
+    # counts.parquet under the counts directory: (round, extraction path).
+    rounds_without_counts: list[tuple[int, Path]] = field(default_factory=list)
 
     @property
     def n_flags_raised(self) -> int:
@@ -64,6 +68,39 @@ def _load_counts_by_round(counts_dir: Path) -> dict[int, dict[str, int]]:
         df = pd.read_parquet(parquet_path, columns=["sequence", "reads"])
         out[r] = dict(zip(df["sequence"], df["reads"].astype(int), strict=True))
     return out
+
+
+# The files `count` takes, as keyed in the manifest's output_sha256. The
+# split-primer halves (partial_*_R1/_R2) are left out: `run` does not count
+# them, so a missing counts.parquet there is expected.
+_COUNTABLE_OUTPUT = re.compile(
+    r"round_(\d+)/(extracted|partial_5p_extracted|partial_3p_extracted)\.fasta\.gz"
+)
+
+
+def rounds_without_counts(
+    output_sha256: dict[str, str], output_root: Path, counts_root: Path
+) -> list[tuple[int, Path]]:
+    """List the extracted rounds that have no ``counts.parquet`` yet.
+
+    Args:
+        output_sha256: the manifest's ``output_sha256`` (keys relative to
+            ``output_root``, e.g. ``round_00/extracted.fasta.gz``).
+        output_root: the directory the manifest sits in.
+        counts_root: where ``round_NN/counts.parquet`` is looked for.
+
+    Returns:
+        ``(round, extraction path)`` pairs, sorted by round.
+    """
+    missing: dict[int, Path] = {}
+    for key in output_sha256:
+        match = _COUNTABLE_OUTPUT.fullmatch(key)
+        if match is None:
+            continue
+        r = int(match.group(1))
+        if not (counts_root / f"round_{r:02d}" / "counts.parquet").exists():
+            missing.setdefault(r, output_root / key)
+    return sorted(missing.items())
 
 
 def _load_trim_reports_by_round(trim_reports_path: Path) -> dict[int, dict[str, int]]:
@@ -156,4 +193,7 @@ def run_qc(
         flags=flags,
         flags_yaml_path=flags_yaml_path,
         plot_paths=plot_paths,
+        rounds_without_counts=rounds_without_counts(
+            manifest.output_sha256, manifest_path.parent, counts_root
+        ),
     )

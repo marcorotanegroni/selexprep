@@ -1,8 +1,9 @@
 """SelexprepManifestV1 - reproducibility anchor for one extraction run.
 
-the design spec the schema. One ``selexprep_manifest.json``
-is emitted per dataset by ``selexprep extract``; downstream tooling consumes it as the single authoritative
-record of what happened during extraction.
+One ``selexprep_manifest.json`` is emitted per dataset by
+``selexprep extract``; downstream tooling consumes it as the single
+authoritative record of what happened during extraction. The schema is
+stable within 0.x (see STABILITY.md).
 
 **Reproducibility discipline.** Output SHA256s are only guaranteed for
 FASTA / TSV / JSON outputs. Parquet hashes are
@@ -97,7 +98,7 @@ class SelexprepManifestV1(BaseModel):
     """One reproducibility manifest per extraction run.
 
     Versioned schema: ``manifest_version`` carries the literal string
-    so downstream tooling can detect v0.1 vs future revisions.
+    so downstream tooling can tell schema revisions apart.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -155,8 +156,8 @@ def compute_sha256s(
     ``p.name``). When ``root`` is None or the path is outside it, falls back
     to the basename (suitable for inputs where each file has a unique name).
 
-    the design: Parquet hashes are advisory only; ``pyarrow_version``
-    pins their reproducibility.
+    Parquet hashes are advisory only; ``pyarrow_version`` pins their
+    reproducibility.
     """
     out: dict[str, str] = {}
     for p in paths:

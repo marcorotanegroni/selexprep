@@ -31,7 +31,8 @@ selexprep run accessions.tsv --outdir out
 ```
 
 PRJNA615076 is 11 paired-end rounds, about 300 MB from ENA, so expect several
-minutes; `run` prints its summary when it finishes.
+minutes. `run` prints a progress line for each stage on stderr, and its summary
+when it finishes.
 
 `run` chains `fetch → detect → extract → count → qc` for each accession and
 writes everything under `out/<accession>/`:

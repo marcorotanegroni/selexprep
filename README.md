@@ -24,9 +24,10 @@ In the commands, options and output fields (`--override-primer-5p`,
 region, which usually contains the primer-binding site.
 
 It's the step *before* the existing SELEX toolchain. Tools like FASTAptameR,
-AptaSUITE, RaptGen, and AptaTrans assume you already have trimmed reads and
-already know your primers. `selexprep` produces exactly those inputs, starting
-from a raw public deposit.
+AptaSUITE and RaptGen start from trimmed reads or from known primers.
+`selexprep` produces the trimmed reads and the primers these tools need,
+starting from a raw public deposit or your own run (see
+[Feeding downstream tools](https://github.com/marcorotanegroni/selexprep#feeding-downstream-tools)).
 
 ```
   accession ──▶ fetch ──▶ detect ────▶ extract ───▶ count ────▶ qc
@@ -37,12 +38,25 @@ from a raw public deposit.
 `run` chains the whole thing for you; the individual verbs (`fetch`, `detect`,
 `extract`, `count`, `qc`) are there for when you need to drive one stage by hand.
 
+**What input it expects.** Single- or paired-end short-read FASTQ, gzipped or
+not, from an INSDC accession or your own run. Each read, or each read pair,
+should cover 5' constant + random region + 3' constant, with the constants at a
+fixed position; reads that run on into the sequencing adapter are fine (see
+[what to check](https://github.com/marcorotanegroni/selexprep#using-your-own-reads-what-to-check)).
+The earliest round needs at least 500 reads, or `detect` returns
+`UNABLE_TO_INFER`. An early round, while the pool is still diverse, gives the
+best call; a single round caps the status at `MEDIUM`. Rounds pooled in one
+FASTQ with a 5' barcode need `extract --sample-sheet`. Reads already trimmed to
+the random region go straight to `count --from-pretrimmed-fastq`. Paired-end
+reads with the two constants on different mates are trimmed but not merged.
+
 > **Status — beta.** The core accession/local-FASTQ preprocessing pipeline is
-> feature-complete and CI-tested (Python 3.10 / 3.11 / 3.12). The CLI commands and
+> feature-complete and CI-tested (Python 3.10–3.13). The CLI commands and
 > the primary output schemas (`library_report.json`, `selexprep_manifest.json`,
 > `counts.parquet`) are treated as **stable within the 0.x series**; experimental
-> features are listed separately. See [`STABILITY.md`](STABILITY.md) for the full
-> stable-vs-experimental surface.
+> features are listed separately. See
+> [`STABILITY.md`](https://github.com/marcorotanegroni/selexprep/blob/main/STABILITY.md)
+> for the full stable-vs-experimental surface.
 
 ---
 
@@ -59,7 +73,7 @@ selexprep --version
 ```
 
 In a new terminal, run the `activate` line again before using selexprep. If pip
-reports `No matching distribution found for selexprep (from versions: none)`,
+reports `Requires-Python >=3.10` or `No matching distribution found for selexprep`,
 your Python is too old: install 3.10 or newer (python.org, Homebrew, or
 `uv python install 3.12`), or run `uv tool install selexprep`, which fetches a
 suitable Python.
@@ -81,7 +95,8 @@ Other image tags are listed at
 prebuilt wheels for Python 3.10–3.13 on Apple-silicon macOS, x86_64 Linux and
 Windows; elsewhere (Python 3.14, Intel macOS, ARM Linux) pip compiles it and
 needs a C compiler (`xcode-select --install` on macOS, gcc on Linux), or use
-Bioconda. Working from a clone instead? See [Development](#development).
+Bioconda. Working from a clone instead? See
+[Development](https://github.com/marcorotanegroni/selexprep#development).
 
 **Working in R?** [selexprepR](https://bioconductor.org/packages/selexprepR) on
 Bioconductor implements the same method and returns a `SummarizedExperiment`.
@@ -109,9 +124,9 @@ Everything for each accession lands under `out/<accession>/`:
 |---|---|
 | `library_report.json` | inferred primers + `status` (`HIGH` / `MEDIUM` / `LOW` / `UNABLE_TO_INFER`) |
 | `round_NN/extracted.fasta.gz` | primer-stripped random region, one folder per round |
-| `round_NN/counts.parquet` | unique sequences per round (reads, rank, RPM) |
+| `round_NN/counts.parquet` | unique sequences per round (reads, rank, RPM: reads per million extracted reads of that round) |
 | `qc/flags.yaml` + 4 PNGs | depth-aware QC flags + diagnostic plots |
-| `selexprep_manifest.json` | reproducibility manifest written by `extract` (input and output hashes, dependency versions, extract parameters) |
+| `selexprep_manifest.json` | reproducibility manifest written by `extract`: input and extraction-output hashes, dependency versions, extract parameters; `count` and `qc` do not update it |
 
 A corpus-level `out/run_summary.tsv` spans every accession. If a batch is
 interrupted, re-run the **same** command with `--resume` and finished datasets
@@ -147,12 +162,49 @@ retrieve yet — `--insdc-only` filters the list to just the retrievable ones.
 
 `--target` and `--min-rounds` search only the ENA fields that were enriched by
 hand, which are filled for few rows: a miss does not mean there is no data. The
-curated targets are in the [curated metadata layer](#curated-metadata-layer).
+curated targets are in the
+[curated metadata layer](https://github.com/marcorotanegroni/selexprep#curated-metadata-layer).
 
 > **PRJNA321551 (CCR7).** Runs SRR3510043–SRR3510053 (library names
 > `aptasim_roundN`) are AptaSim-simulated reads, not HeLa cell-SELEX, and share
 > the BioSample of the real runs. Fetch the deposit, then run `detect` and
-> `extract` with a round map listing only SRR3510035–SRR3510042.
+> `extract` only the FASTQs of SRR3510035–SRR3510042, with a round map listing
+> only those files.
+
+### "fetch refused: no round number in the metadata"
+
+`fetch` and `run` give each run a round number from the ENA metadata. When no
+run in a deposit has one, they refuse to download (`FETCH_REFUSED` in
+`run_summary.tsv`). If you can tell the rounds apart yourself, for example
+from the paper, download the runs and give them a round map. Replace `ACC`
+with the accession:
+
+```bash
+selexprep fetch ACC --outdir out/ACC --allow-manual-review --dry-run   # writes manual_review.tsv, no download
+selexprep fetch ACC --outdir out/ACC --allow-manual-review             # downloads to out/ACC/round_unknown/
+
+# round map: every file listed in out/ACC/manual_review.tsv, with its round number
+printf 'file\tround_number\nSRR0000001.fastq.gz\t0\nSRR0000002.fastq.gz\t3\n' > out/ACC/my_rounds.tsv
+
+selexprep detect out/ACC/round_unknown/*.fastq.gz \
+    --round-map out/ACC/my_rounds.tsv --outdir out/ACC
+selexprep extract out/ACC/round_unknown/*.fastq.gz \
+    --library-report out/ACC/library_report.json --round-map out/ACC/my_rounds.tsv --outdir out/ACC
+
+for f in out/ACC/round_[0-9]*/*extracted.fasta.gz; do
+    d=$(dirname "$f"); selexprep count "$f" --round "${d##*round_}" --outdir out/ACC
+done
+selexprep qc out/ACC/selexprep_manifest.json
+```
+
+`manual_review.tsv` lists each file with its run's `sample_title` and
+`library_name`; match them against the paper to find each file's round. For
+paired-end runs (`SRR…_1` and `SRR…_2`), pass the `_1` files as arguments and
+each `_2` file with its own `--paired-r2`, as in the
+[paired-end section](https://github.com/marcorotanegroni/selexprep#my-reads-are-paired-end-r1--r2).
+The extracted file in each `round_NN/` is named after the `extraction_mode`
+(`extracted.fasta.gz`, or `partial_5p_…`/`partial_3p_…` when only one constant
+was found); the `count` loop above takes whichever is there.
 
 ### "I only have my own local FASTQs"
 
@@ -170,14 +222,15 @@ selexprep detect round_00.fastq.gz round_01.fastq.gz round_02.fastq.gz \
 selexprep extract round_00.fastq.gz round_01.fastq.gz round_02.fastq.gz \
     --library-report ./out/library_report.json --round-map rounds.tsv --outdir ./out
 
-for r in 0 1 2; do
-    selexprep count ./out/round_$(printf '%02d' $r)/extracted.fasta.gz --round R$r --outdir ./out
+for f in ./out/round_[0-9]*/*extracted.fasta.gz; do
+    d=$(dirname "$f"); selexprep count "$f" --round "${d##*round_}" --outdir ./out
 done
 
 selexprep qc ./out/selexprep_manifest.json
 ```
 
-The round numbers in the `for` loop must match `rounds.tsv`. The round map is
+The `for` loop counts every round `extract` wrote, whatever the extraction
+mode named its file. The round map is
 a tab-separated file with the header `file<TAB>round_number` and one line per
 FASTQ; files are matched by file name only, so input file names must be unique
 ([details](https://github.com/marcorotanegroni/selexprep/blob/main/docs/cli.md#round-map)). The runnable, annotated version of
@@ -194,15 +247,21 @@ Input FASTQ files can be gzip-compressed or not. Files that share a
 ### Using your own reads: what to check
 
 `detect` infers the primers from the reads alone, so look at what it called
-before counting anything:
+before counting anything. It prints the `status`, the `extraction_mode`, the
+called `primer_5p` and `primer_3p`, the most common random-region length
+(`n_length_mode`) and the orientation; all of them are also in
+`out/library_report.json`. They should match your library design. `primer_3p`
+is the 3' constant as it reads in the FASTQ, that is your reverse primer as
+ordered, reverse-complemented.
 
-```bash
-python -c "import json; r = json.load(open('out/library_report.json')); print({k: r[k] for k in ('status', 'extraction_mode', 'orientation', 'primer_5p', 'primer_3p', 'n_length_mode')})"
-```
+| `status` | What it means | What to do |
+|---|---|---|
+| `HIGH` | the reads strongly support the call (`confidence` ≥ 0.85) | it is still not a verified boundary: check the primers and length against your design |
+| `MEDIUM` | weaker support (0.60–0.85), or only one round was given | compare with your design; if they differ, give your primers to `extract` (below) |
+| `LOW` | weak support (0.30–0.60) | `extract` still runs, so give your primers rather than rely on the call |
+| `UNABLE_TO_INFER` | no usable call | `extract` refuses until you give the primers ([below](https://github.com/marcorotanegroni/selexprep#detect-returned-unable_to_infer)) |
 
-`primer_5p`, `primer_3p` and `n_length_mode` (the most common random-region
-length) should match your library design. Three situations are common on real
-runs.
+Three situations are common on real runs.
 
 **Reads longer than the construct.** If the read length exceeds 5' constant +
 random region + 3' constant, the reads run into the sequencing adapter.
@@ -241,16 +300,18 @@ selexprep extract round_*.fastq.gz \
   round, then `qc`.
 
 **Reads in both orientations.** Ligation-based preps sequence each molecule
-from either end. With `orientation: MIXED`, `extract` keeps the reads in the
-forward orientation and drops the others: `strand_report.tsv` counts both, and
-`qc` raises `strand_mix`. With an even mix and no early round to anchor on,
-`detect` returns `UNABLE_TO_INFER`. To keep both orientations, trim with
+from either end. With `orientation: MIXED` (between 5% and 95% of the reads
+reversed), `extract` keeps the reads in the forward orientation and drops the
+others: `strand_report.tsv` counts both, and `qc` raises `strand_mix` only when
+more than 20% of a round's reads are reversed. When about 30% or more of the
+reads are reversed, `detect` can return `UNABLE_TO_INFER` even when the
+earliest round is given. To keep both orientations, trim with
 cutadapt directly and count the result:
 
 ```bash
 cutadapt --revcomp -g "ATCCAGAGTGACGCAGCATTGC...TGGACACGGTGGCTTAGTCAA" \
-    --discard-untrimmed -o round_00.trimmed.fastq.gz round_00.fastq.gz
-selexprep count round_00.trimmed.fastq.gz --from-pretrimmed-fastq --round 0 --outdir ./out
+    --discard-untrimmed -o both_round_00.fastq.gz round_00.fastq.gz
+selexprep count both_round_00.fastq.gz --from-pretrimmed-fastq --round 0 --outdir ./out_both
 ```
 
 **After counting.** Each `round_NN/counts.parquet` has one row per unique
@@ -266,8 +327,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-outdir = Path("out")  # after `run`: Path("out/<ACCESSION>")
+outdir = Path("out")  # the folder you ran count into: out/overridden after an override without --rebuild, out/<ACCESSION> after run
 files = sorted(outdir.glob("round_[0-9]*/counts.parquet"))
+if not files:
+    raise SystemExit(f"no round_NN/counts.parquet under {outdir}: set outdir to the folder you ran count into")
 reads = pd.DataFrame(
     {f"reads_R{int(f.parent.name[6:])}": pd.read_parquet(f).set_index("sequence")["reads"] for f in files}
 ).fillna(0).astype(int)
@@ -291,12 +354,42 @@ FASTAptameR) before calling families.
 |---|---|
 | `low_total_reads` | a round has fewer than 10,000 reads |
 | `low_primer_match` | the primers are found in too few reads |
-| `adapter_contamination_high` | a known sequencing adapter is in more than 5% of the reads |
+| `adapter_contamination_high` | a known sequencing adapter is in more than 5% of the earliest round's raw reads. Expected when the reads run past the construct: a full-insert extraction (`extracted.fasta.gz`) drops everything after the 3' constant, so check `primer_3p` and `n_length_mode` rather than the extracted data |
 | `strand_mix` | more than 20% of a round's reads are in the reverse orientation |
 | `n_length_variation_across_rounds` | the rounds have more than two different most-common random-region lengths |
 | `unexpected_rarefied_diversity_increase` | diversity at equal depth goes up in a later round |
-| `extraction_mode_changed_across_rounds` | datasets of one project were extracted in different modes |
+| `extraction_mode_changed_across_rounds` | reserved: not raised yet (`qc` reads one manifest) |
 | `requires_read_merging_for_full_insert` | the primers are split between R1 and R2 |
+
+### Feeding downstream tools
+
+Most tools take a plain table or FASTA. This writes one round's counts as a TSV
+(for a spreadsheet or R) and its 500 most abundant sequences as FASTA (after
+`run`, the files are under `out/<ACCESSION>/`):
+
+```python
+import pandas as pd
+
+counts = pd.read_parquet("out/round_02/counts.parquet").sort_values("rank")
+counts.to_csv("round_02_counts.tsv", sep="\t", index=False)
+with open("round_02_top500.fasta", "w") as fh:
+    for row in counts.head(500).itertuples():
+        fh.write(f">rank{row.rank}_reads{row.reads}\n{row.sequence}\n")
+```
+
+- **FASTAptameR**: decompress a round's reads
+  (`gunzip -c out/round_02/extracted.fasta.gz > round_02.fasta`) and load
+  `round_02.fasta` into FASTAptameR-Count.
+- **MEME** and other motif finders: the top-N FASTA above.
+- **RaptGen** reads only uncompressed `.fasta`, `.fa` or `.fastq` files, so
+  decompress first. The reads are already trimmed, so pass empty adapters
+  (`--fwd '' --rev ''`); left unset, RaptGen estimates adapters from the read
+  ends and can take random-region bases for an adapter. (This is from RaptGen's
+  source code; we have not run RaptGen on selexprep output.)
+- **AptaSUITE** trims raw reads itself: give it the raw FASTQs and `primer_5p`
+  / `primer_3p` from `library_report.json`. `primer_3p` is written as it reads
+  in the FASTQ; we have not checked which orientation AptaSUITE expects, so
+  check its documentation before you enter it.
 
 ### "My reads are paired-end (R1 + R2)"
 
@@ -318,12 +411,30 @@ selexprep extract r0_R1.fastq.gz r1_R1.fastq.gz \
     --library-report ./out/library_report.json --round-map rounds.tsv --outdir ./out
 ```
 
+If R1 alone spans both constants (`extraction_mode: BOTH_PRIMERS_SINGLE_READ`),
+`extract` trims R1 only: R2 is listed and hashed in the manifest but not used.
+
 If the 5' primer sits on R1 and the 3' on R2, `detect` reports
 `extraction_mode: PAIRED_END_SPLIT_PRIMERS` and `extract` writes the two trimmed
-sides separately (`partial_5p_extracted_R1…` + `partial_3p_extracted_R2…`). It
-stops there on purpose: stitching the sides into one full-length insert is **read
-merging, not yet implemented**, so `count`/`qc` are skipped for split-primer rounds
-rather than counting half-inserts.
+sides separately (`partial_5p_extracted_R1…` + `partial_3p_extracted_R2…`).
+These are half-inserts: stitching the sides into one full-length insert is
+**read merging, not yet implemented**. `run` therefore skips `count`/`qc` for
+split-primer rounds. By hand, `count` warns on these files but still counts
+them, so do not pass them to it.
+
+To get full inserts now, merge each pair yourself before selexprep. This needs
+R1 and R2 to overlap: twice the read length must exceed 5' constant + random
+region + 3' constant by at least 10 nt (vsearch's default minimum overlap,
+`--fastq_minovlen`). For example, with vsearch:
+
+```bash
+vsearch --fastq_mergepairs r0_R1.fastq.gz --reverse r0_R2.fastq.gz --fastqout r0.fastq
+```
+
+Then run `detect`, `extract` and `count` on the merged files as single-end
+reads: a round map that lists only the merged files, and no `--paired-r2`.
+Merge the raw reads, not the `partial_*` outputs (they are FASTA, without
+qualities).
 
 ### "I only have the final enriched pool (a single round)"
 
@@ -335,14 +446,16 @@ printf 'file\tround_number\nfinal_pool.fastq.gz\t0\n' > rounds.tsv
 selexprep detect final_pool.fastq.gz --round-map rounds.tsv --outdir ./out
 ```
 
-The one difference: **confidence is capped at `MEDIUM`**, because cross-round
+The one difference: **the status is capped at `MEDIUM`** (the numeric
+`confidence` is not lowered), because cross-round
 persistence (the strongest SELEX-specific primer signal) needs ≥2 rounds.
 `detect` warns and falls back to within-round signals (primer match rate, flank
 position, low-entropy region, adapter blacklist). Verify the inferred primers
 before trusting extraction — or, if you designed the library and know the
 primers, pass them with `--override-primer-5p/3p` and extraction uses yours.
-The status stays `MEDIUM`, as for every manual override; your primers are
-recorded under `parameters` in the manifest.
+The status stays `MEDIUM`: an override never raises the status (it only lifts
+`UNABLE_TO_INFER` to `MEDIUM`). Your primers are recorded under `parameters`
+in the manifest.
 
 ### "detect returned UNABLE_TO_INFER"
 
@@ -361,14 +474,36 @@ selexprep extract round_*.fastq.gz \
 ```
 
 Then run `count` for every round and `qc` on the new extraction, as in
-[Reads longer than the construct](#using-your-own-reads-what-to-check):
+[Reads longer than the construct](https://github.com/marcorotanegroni/selexprep#using-your-own-reads-what-to-check):
 `--rebuild` does not replace counts or QC from an earlier extraction.
 
 You can also edit `library_report.json` by hand and re-run without overrides.
 
-> **Multiplexed deposit** (several samples or targets pooled in one FASTQ)?
-> `selexprep` doesn't split them automatically — pass a `--sample-sheet` to
-> `extract` in place of `--round-map`.
+**After `run`.** `run` has no primer options: for an accession it left at
+`EXTRACT_REFUSED`, extract its downloaded rounds by hand, then count and QC
+them (replace `ACC`, `SEQ5` and `SEQ3`):
+
+```bash
+selexprep extract out/ACC/round_[0-9]*/*.fastq.gz \
+    --library-report out/ACC/library_report.json --round-map out/ACC/rounds.tsv \
+    --override-primer-5p SEQ5 --override-primer-3p SEQ3 \
+    --rebuild --outdir out/ACC
+
+for f in out/ACC/round_[0-9]*/*extracted.fasta.gz; do
+    d=$(dirname "$f"); selexprep count "$f" --round "${d##*round_}" --outdir out/ACC
+done
+selexprep qc out/ACC/selexprep_manifest.json
+```
+
+For a paired-end accession, pass the `*_1.fastq.gz` files as arguments and each
+`*_2.fastq.gz` file with its own `--paired-r2`. Do not finish with
+`run --resume`: it reads the unchanged `library_report.json` and can skip
+counting the new extraction.
+
+> **Rounds pooled in one FASTQ** with a 5' barcode on R1? `selexprep` doesn't
+> split them automatically: pass a `--sample-sheet` to `extract` in place of
+> `--round-map`
+> ([format and steps](https://github.com/marcorotanegroni/selexprep/blob/main/docs/cli.md#multiplexed-fastq)).
 
 ## CLI reference
 
@@ -380,12 +515,12 @@ for scripts and workflow managers.
 
 | Command | What it does |
 |---|---|
-| `selexprep inspect <ACC>` | ENA metadata preview — runs with read and base counts, `library_strategy` (SRA verbatim), file sizes (MD5s in `inspect.json`). No download. |
+| `selexprep inspect <ACC>` | ENA metadata preview — runs with read and base counts, `library_strategy` (SRA verbatim), file sizes (with `--outdir`, MD5s go to `inspect.json`). No download. |
 | `selexprep fetch <ACC> --outdir OUT` | Download FASTQ + auto-populate `rounds.tsv`. Unassigned runs go to `round_unknown/` only with `--allow-manual-review`. |
 | `selexprep detect <fastq...> --round-map rounds.tsv --outdir OUT` | Auto-infer primers + library structure → `library_report.json`. |
 | `selexprep extract <fastq...> --library-report LR.json --round-map rounds.tsv --outdir OUT` | Cutadapt trim + per-round FASTA + manifest; reads of a library sequenced on the reverse strand (`orientation: REVERSE`) are reverse-complemented first. Accepts `--paired-r2`, `--sample-sheet`, `--override-primer-{5p,3p}`, `--extraction-mode`, `--rebuild`. |
-| `selexprep count <extracted.fasta.gz> --round R0 --outdir OUT` | FASTA → `counts.parquet` (sequence, reads, rank, RPM). |
-| `selexprep qc <manifest> --outdir OUT` | Depth-aware suspicion flags (YAML) + 4 PNG plots. |
+| `selexprep count <extracted.fasta.gz> --round 0 --outdir OUT` | FASTA → `counts.parquet` (sequence, reads, rank, RPM). |
+| `selexprep qc <manifest> [--outdir DIR]` | Depth-aware suspicion flags (YAML) + 4 PNG plots, in `qc/` next to the manifest unless `--outdir` is given. |
 | `selexprep run <accessions.tsv> --outdir OUT [--resume]` | Batch driver across many accessions; emits `run_summary.tsv` + per-accession outputs. |
 | `selexprep catalog list \| show \| version \| refresh` | Browse / refresh the bundled discovery catalog (240 entries; `refresh` hits live ENA). |
 
@@ -399,7 +534,10 @@ out/
 ├── selexprep_manifest.json        # reproducibility anchor
 ├── trim_reports.json              # cutadapt argv + n_in/n_out per round
 ├── strand_report.tsv              # only if orientation ∈ {MIXED, REVERSE}
-├── extract_diff.tsv               # only with --rebuild + --override-primer-*
+├── extract_diff.tsv               # only with --rebuild + --override-primer-* or --extraction-mode,
+│                                  #   over an earlier extraction
+├── reoriented/                    # only if orientation = REVERSE: reverse-complemented copies of the inputs
+├── demux/                         # only with --sample-sheet
 ├── overridden/                    # only with --override-primer-* / --extraction-mode
 │                                  #   without --rebuild: same layout; count and qc there
 ├── round_00/
@@ -417,9 +555,11 @@ out/
     └── per_round_panel.png        # unique seqs + Shannon entropy + top-100 coverage
 ```
 
-Output filenames deliberately distinguish full inserts (`extracted.fasta.gz`)
-from one-sided partials (`partial_5p_…` / `partial_3p_…`) so downstream ML
-pipelines never accidentally mix them.
+The extracted FASTA names distinguish full inserts (`extracted.fasta.gz`) from
+one-sided partials (`partial_5p_…` / `partial_3p_…`). `counts.parquet` has the
+same name and columns in every mode, so before using the counts check
+`extraction_mode` in the `selexprep_manifest.json` of the same output
+directory: only `BOTH_PRIMERS_SINGLE_READ` counts are random regions.
 
 ---
 
@@ -448,12 +588,13 @@ strict-mypy) with explicit
 `extraction_mode`, `read_source`, `required_action`, `full_insert_recovered`,
 and `status`. `status` rates how well the reads support the inferred primers, not
 a verified boundary: sequence conserved inside the random region itself can be
-taken for constant (see [Known limits](docs/library-report.md#known-limits)).
+taken for constant (see
+[Known limits](https://github.com/marcorotanegroni/selexprep/blob/main/docs/library-report.md#known-limits)).
 
 **Benchmark headline:** *on a curated, paper-grounded set, `selexprep` recovers
 SELEX primers directly from raw reads — with none supplied — and fails safe (no
 fabricated primers) where inference is ambiguous.* See
-[Benchmarks](#benchmarks).
+[Benchmarks](https://github.com/marcorotanegroni/selexprep#benchmarks).
 
 ## What selexprep ships
 
@@ -502,11 +643,11 @@ By design — these are handled by mature tools that consume `selexprep`'s outpu
 |---|---|
 | Clustering | FASTAptameR |
 | Motif discovery | MEME · RaptGen-UI |
-| Sequence–structure motif scoring, aptamer ranking | APTANI2 — takes the raw FASTQ of one round, not the extracted FASTA, with the flanking constants and read length as parameters; `detect` reports both |
+| Sequence–structure motif scoring, aptamer ranking | APTANI2 — takes the raw FASTQ of one round, not the extracted FASTA, with the flanking constants and read length as parameters; `detect` reports the constants (`primer_5p`, `primer_3p`); the read length is that of your FASTQ (for an accession, `inspect` lists bases and reads per run) |
 | Binding-affinity prediction | RaptGen · DeepSELEX · AptaTrans |
 | 3D structure | ViennaRNA · RNAfold |
 | Aptamer design | MAWS · RNAtranslator |
-| Read merging (paired-end full-insert recovery) | bbmerge · vsearch · pear (planned hook) |
+| Read merging (paired-end full-insert recovery) | bbmerge · vsearch · pear: merge first, then run selexprep as single-end |
 
 ## Determinism + reproducibility
 
@@ -514,13 +655,15 @@ All `.fasta.gz`, `.tsv`, and `.json` outputs are **byte-deterministic** given
 the same `--sampling-seed`: gzip headers use `mtime=0`, JSON keys are sorted
 (int keys in numeric order), TSV rows are sorted. Two runs with identical inputs
 + seed produce identical SHA256s; the manifest's `output_sha256` is the audit
-anchor. The one exception is `trim_reports.json`, which records the cutadapt
-command with its file paths, so its hash also depends on the output directory.
+anchor. The exceptions are `trim_reports.json`, which records the cutadapt
+command with its file paths, and `selexprep_manifest.json`, which records the
+paths given to `extract` and hashes `trim_reports.json`: both change with the
+input and output paths.
 
-Parquet hashes are **advisory** (not guaranteed across pyarrow versions — the
-manifest pins `pyarrow_version` instead). PNG plots are **informational**
-(matplotlib output isn't byte-deterministic) and don't contribute to
-`output_sha256`.
+`counts.parquet` is not hashed in the manifest: Parquet bytes can differ
+between pyarrow versions, so the manifest records `pyarrow_version` instead.
+PNG plots are **informational** (matplotlib output isn't byte-deterministic)
+and don't contribute to `output_sha256`.
 
 ## Benchmarks
 
@@ -556,14 +699,22 @@ uv run ruff format --check src/ tests/
 uv run mypy src/                     # strict on library.report
 ```
 
-CI matrix: Python 3.10 / 3.11 / 3.12.
+CI matrix: Python 3.10 / 3.11 / 3.12 / 3.13.
 
 ## Citation
 
-If you use selexprep, cite the archived release you ran:
+If you use selexprep, cite the release you ran.
 [doi:10.5281/zenodo.21240947](https://doi.org/10.5281/zenodo.21240947) resolves to
-the latest version and lists the DOI of every release (0.4.8 is
-[doi:10.5281/zenodo.24427025](https://doi.org/10.5281/zenodo.24427025)). Citation metadata is in [`CITATION.cff`](https://github.com/marcorotanegroni/selexprep/blob/main/CITATION.cff).
+the latest version, and its Zenodo record lists the DOI of every release
+(`selexprep --version` prints yours). Citation metadata is in
+[`CITATION.cff`](https://github.com/marcorotanegroni/selexprep/blob/main/CITATION.cff).
+
+When you reanalyse a public deposit, also cite the original study: its
+accession (after `run`, recorded as `accession`, `bioproject_id` and `runs`
+in `selexprep_manifest.json`) and the associated publication.
+`selexprep catalog show <ACC>` prints `paper_doi` when the catalog has it,
+which is rare for INSDC deposits; otherwise look on the ENA or NCBI BioProject
+page.
 
 ## License
 

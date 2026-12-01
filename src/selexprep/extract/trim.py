@@ -98,7 +98,8 @@ def _run_cutadapt(argv: list[str], json_report_path: Path) -> tuple[int, dict]:
     if exe is None:
         raise RuntimeError(
             "cutadapt not found on PATH or alongside the Python interpreter. "
-            "Install with `pip install cutadapt` or `uv add cutadapt`; "
+            "Install it with `pip install cutadapt` or `uv pip install cutadapt`, or "
+            "reinstall selexprep with `uv tool install --reinstall selexprep`; "
             "selexprep declares it as a core dependency."
         )
     full = [exe, *argv[1:], "--json", str(json_report_path)]

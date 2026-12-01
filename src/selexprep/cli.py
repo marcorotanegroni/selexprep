@@ -6,7 +6,10 @@ Subcommands: inspect, fetch, detect, extract, count, qc, run, and catalog.
 from __future__ import annotations
 
 import logging
+import re
+import shlex
 from pathlib import Path
+from typing import NoReturn
 
 import pandas as pd
 import typer
@@ -35,8 +38,17 @@ logger = logging.getLogger(__name__)
 # for constant with status HIGH (benchmarks/synthetic, test run).
 STATUS_NOTE = (
     "note: the primers are inferred from the reads; status rates how well the reads "
-    "support them, not a verified boundary. Check the called constants against the "
-    "publication when an early, diverse round is missing (docs: Known limits)."
+    "support them, not a verified boundary. Check the called constants against your "
+    "library design or the publication, above all when an early, diverse round is "
+    "missing (https://github.com/marcorotanegroni/selexprep/blob/main/docs/"
+    "library-report.md#known-limits)."
+)
+
+# Appended to every message about a missing or malformed round map.
+ROUND_MAP_FORMAT = (
+    "A round map is a tab-separated file with the header columns 'file' and "
+    "'round_number' and one line per FASTQ, for example r0.fastq.gz<TAB>0 "
+    "(in Excel: Save As > Tab delimited text)."
 )
 
 app = typer.Typer(
@@ -77,13 +89,29 @@ def inspect(
     timeout_s: int = typer.Option(30, "--timeout-s", help="HTTP timeout (seconds)."),
 ) -> None:
     """Preview accession metadata (runs, library_strategy, file sizes) without downloading."""
-    from selexprep.fetch.inspect import inspect_accession, write_inspect_json
+    import requests
+
+    from selexprep.fetch.inspect import (
+        EnaServiceError,
+        describe_ena_error,
+        format_size,
+        inspect_accession,
+        write_inspect_json,
+    )
 
     try:
         report = inspect_accession(accession, timeout_s=timeout_s)
+    except EnaServiceError as e:
+        # ENA's service failed on every retry: transient, like a network error.
+        typer.secho(f"inspect: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from e
     except ValueError as e:
         typer.secho(f"inspect: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from e
+    except requests.RequestException as e:
+        message, bad_accession = describe_ena_error(e, accession)
+        typer.secho(f"inspect: {message}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2 if bad_accession else 1) from e
 
     typer.echo(f"Accession:        {report.accession}")
     typer.echo(f"BioProject:       {report.bioproject_id or '-'}")
@@ -99,6 +127,23 @@ def inspect(
             f"  {run.run_accession}  reads={run.read_count}  bases={run.base_count}  "
             f"files=[{size_str}]"
         )
+    n_pe = sum(1 for run in report.runs if len(run.fastq_size_bytes) >= 2)
+    n_se = sum(1 for run in report.runs if len(run.fastq_size_bytes) == 1)
+    n_none = len(report.runs) - n_pe - n_se
+    if n_pe and n_se:
+        layout = f"{n_pe} paired-end, {n_se} single-end"
+    elif n_pe or n_se:
+        layout = "paired-end" if n_pe else "single-end"
+    else:
+        layout = "no FASTQ listed"
+    if n_none and (n_pe or n_se):
+        layout += f", {n_none} without FASTQ"
+    n_files = sum(len(run.fastq_size_bytes) for run in report.runs)
+    total = sum(sum(run.fastq_size_bytes) for run in report.runs)
+    typer.echo(
+        f"Total: {format_size(total)} in {n_files} FASTQ file{'' if n_files == 1 else 's'} "
+        f"({len(report.runs)} run{'' if len(report.runs) == 1 else 's'}, {layout})"
+    )
 
     if outdir is not None:
         outdir.mkdir(parents=True, exist_ok=True)
@@ -115,10 +160,10 @@ def fetch(
         "ena",
         "--backend",
         help=(
-            "Download backend. Default 'ena' (paper-grade reproducibility; "
-            "fail-fast if ENA can't serve). Use 'auto' for the convenience "
-            "fallback chain (ENA → kingfisher → sra-toolkit; GPL-3.0 "
-            "tools opt-in)."
+            "Download backend: ena (default), auto, kingfisher or sra. ena downloads "
+            "from ENA only; a run ENA cannot serve fails. auto tries ENA, then "
+            "kingfisher and then the SRA Toolkit (prefetch + fasterq-dump) when they "
+            "are installed. kingfisher (GPL-3.0) and sra use only that tool."
         ),
     ),
     allow_manual_review: bool = typer.Option(
@@ -129,18 +174,26 @@ def fetch(
             "surfaced in manual_review.tsv; they NEVER enter rounds.tsv."
         ),
     ),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Print plan; no FASTQ download."),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Print the round and size of each run; write rounds.tsv and "
+        "fetch_metadata.json, download no FASTQ.",
+    ),
     timeout_s: int = typer.Option(30, "--timeout-s", help="HTTP timeout (seconds)."),
 ) -> None:
     """Download FASTQ + metadata for an accession; round map auto-populated.
 
-    Emits ``outdir/rounds.tsv`` (the trusted-assignments contract for
-    detect/extract), per-round FASTQs under ``round_NN/``, plus
-    ``fetch_metadata.json`` as the audit trail. Runs without a round
-    assignment are skipped; the download is refused only when no run has
-    one. ``--allow-manual-review`` downloads them into ``round_unknown/``.
+    Writes OUTDIR/rounds.tsv (the round of each FASTQ, for detect and
+    extract), the FASTQs under OUTDIR/round_NN/, and fetch_metadata.json (the
+    ENA metadata and how each round was read). Runs without a round number
+    are skipped; the download is refused only when no run has one.
+    --allow-manual-review downloads them into OUTDIR/round_unknown/.
     """
+    import requests
+
     from selexprep.fetch import run_fetch as run_fetch_fn
+    from selexprep.fetch.inspect import EnaServiceError, describe_ena_error, format_size
 
     allowed_backends = {"auto", "ena", "kingfisher", "sra"}
     if backend not in allowed_backends:
@@ -159,10 +212,18 @@ def fetch(
             allow_manual_review=allow_manual_review,
             dry_run=dry_run,
             timeout_s=timeout_s,
+            progress=lambda line: typer.echo(line, err=True),
         )
+    except EnaServiceError as e:
+        typer.secho(f"fetch: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from e
     except ValueError as e:
         typer.secho(f"fetch: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from e
+    except requests.RequestException as e:
+        message, bad_accession = describe_ena_error(e, accession)
+        typer.secho(f"fetch: {message}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2 if bad_accession else 1) from e
 
     if result.refused_reason is not None:
         typer.secho(f"fetch: refused — {result.refused_reason}", fg=typer.colors.RED, err=True)
@@ -171,6 +232,38 @@ def fetch(
     typer.echo(f"Accession:        {result.plan.accession}")
     typer.echo(f"BioProject:       {result.plan.bioproject_id or '-'}")
     typer.echo(f"Study title:      {result.plan.study_title or '-'}")
+    if dry_run:
+        # The plan, one run per line: assigned rounds first, in round order.
+        present = set(result.present_srrs)
+        n_get = 0
+        bytes_get = 0
+        typer.echo("Plan (dry run):")
+        for run in sorted(
+            result.plan.runs,
+            key=lambda r: (
+                r.round_record.is_unassigned,
+                r.round_record.round_number if r.round_record.round_number is not None else -1,
+                r.srr,
+            ),
+        ):
+            rr = run.round_record
+            size = format_size(sum(run.fastq_bytes))
+            if rr.is_unassigned and not allow_manual_review:
+                typer.echo(f"  {run.srr} -> unassigned, would skip ({size})")
+                continue
+            if rr.is_unassigned:
+                where = "round_unknown/ (unassigned, for manual review)"
+            else:
+                where = f"round {rr.round_number} ({rr.confidence}, {rr.source_field})"
+            if run.srr in present:
+                typer.echo(f"  {run.srr} -> {where} {size}, already present")
+                continue
+            typer.echo(f"  {run.srr} -> {where} {size}")
+            n_get += 1
+            bytes_get += sum(run.fastq_bytes)
+        typer.echo(
+            f"would download: {n_get} run{'' if n_get == 1 else 's'}, {format_size(bytes_get)}"
+        )
     typer.echo(f"Runs:             {len(result.plan.runs)}")
     typer.echo(f"  downloaded:     {len(result.downloaded_srrs)}")
     typer.echo(
@@ -210,22 +303,83 @@ def _check_paired_r2(cmd: str, fastq: list[Path], paired_r2: list[Path] | None) 
         raise typer.Exit(code=2)
 
 
-def _load_round_map(path: Path) -> dict[str, int]:
+def _fail(message: str) -> NoReturn:
+    """Print a one-line error and exit 2 (a usage or input problem)."""
+    typer.secho(message, fg=typer.colors.RED, err=True)
+    raise typer.Exit(code=2)
+
+
+def _has_records(path: Path) -> bool:
+    """True if a FASTA/FASTQ (gzipped or not) holds at least one record."""
+    try:
+        with open_fastx_text(path) as fh:
+            return any(line.strip() for line in fh)
+    except (OSError, InputReadError):
+        return True  # unreadable: let the caller's normal advice stand
+
+
+def _check_sample_sheet(sample_sheet: Path) -> None:
+    """Refuse a sample sheet that ``extract`` could not demultiplex, in one line."""
+    from selexprep.extract.demux import read_sample_sheet, validate_barcodes
+
+    _require_inputs("extract", [sample_sheet])
+    try:
+        jobs = read_sample_sheet(sample_sheet)
+    except KeyError as e:
+        _fail(
+            f"extract: sample sheet {sample_sheet} has no column {e}; it needs the "
+            "tab-separated columns srr, r1_path, r2_path, round, barcode."
+        )
+    except ValueError as e:
+        _fail(f"extract: sample sheet {sample_sheet}: {e}")
+    if not jobs:
+        _fail(f"extract: sample sheet {sample_sheet} has no rows with an srr.")
+    _require_inputs(
+        "extract", [p for job in jobs for p in (job.r1_path, job.r2_path) if p is not None]
+    )
+    for job in jobs:
+        try:
+            validate_barcodes(job.barcodes, 1)
+        except ValueError as e:
+            _fail(f"extract: sample sheet {sample_sheet}, srr {job.srr}: {e}")
+
+
+def _require_inputs(cmd: str, paths: list[Path]) -> None:
+    """Exit 2 with one line naming the first input path that does not exist."""
+    for p in paths:
+        if not p.exists():
+            _fail(f"{cmd}: input not found: {p}")
+
+
+def _load_round_map(path: Path, cmd: str) -> dict[str, int]:
     """Parse a 2-column TSV (``file<TAB>round_number``) → basename → round.
 
     Matching is by basename so relative/absolute path differences between the
     round map and the FASTQ arguments are tolerated. The TSV must have a
-    header row with columns ``file`` and ``round_number``.
+    header row with columns ``file`` and ``round_number``. Any problem exits 2
+    with one line that says what the file should look like.
     """
-    df = pd.read_csv(path, sep="\t")
+    _require_inputs(cmd, [path])
+    format_hint = (
+        f"{cmd}: round map {path} must be tab-separated with header columns 'file' "
+        "and 'round_number' (in Excel: Save As > Tab delimited text)"
+    )
+    try:
+        df = pd.read_csv(path, sep="\t")
+    except pd.errors.EmptyDataError:
+        _fail(f"{format_hint}; the file is empty")
     if "file" not in df.columns or "round_number" not in df.columns:
-        raise typer.BadParameter(
-            f"round map {path} must have columns 'file' and 'round_number'; "
-            f"found {list(df.columns)}"
-        )
+        _fail(f"{format_hint}; found {list(df.columns)}")
     out: dict[str, int] = {}
     for _, row in df.iterrows():
-        out[Path(str(row["file"])).name] = int(row["round_number"])
+        try:
+            round_number = int(row["round_number"])
+        except (TypeError, ValueError):
+            _fail(
+                f"{cmd}: round map {path}: round_number must be a whole number such as "
+                f"0 or 6; found {row['round_number']!r} for {row['file']!r}"
+            )
+        out[Path(str(row["file"])).name] = round_number
     return out
 
 
@@ -284,13 +438,41 @@ def _warn_about_inferred_library(report: LibraryReport) -> None:
         )
 
 
+def _warn_about_partial_input(name: str) -> None:
+    """Say when `count` is given a partial extraction instead of extracted.fasta.gz.
+
+    The file names are the ones `extract` writes for the one-sided and the
+    split-primer modes; a renamed file is not recognised.
+    """
+    split = re.fullmatch(r"partial_(5p|3p)_extracted_(R1|R2)\.fasta(\.gz)?", name)
+    if split is not None:
+        _warn(
+            f"count: warning: {name} is one mate of a split-primer pair "
+            "(PAIRED_END_SPLIT_PRIMERS): its sequences are half-inserts, not "
+            "full-insert counts. selexprep does not merge R1 and R2."
+        )
+        return
+    one_sided = re.fullmatch(r"partial_(5p|3p)_extracted\.fasta(\.gz)?", name)
+    if one_sided is not None:
+        kept = (
+            "the 3' constant and anything after it"
+            if one_sided.group(1) == "5p"
+            else "the 5' constant and anything before it"
+        )
+        _warn(
+            f"count: note: {name} comes from a one-sided extraction: it keeps the "
+            f"untrimmed side of the read ({kept}), so its sequences are longer than "
+            "the random region."
+        )
+
+
 @app.command()
 def detect(
     fastq: list[Path] = typer.Argument(..., help="Input FASTQ files."),
     round_map: Path | None = typer.Option(
         None,
         "--round-map",
-        help="TSV mapping FASTQ file → round number (required for local FASTQs).",
+        help="Tab-separated file with columns file and round_number (required for local FASTQs).",
     ),
     paired_r2: list[Path] | None = typer.Option(
         None,
@@ -309,15 +491,13 @@ def detect(
 ) -> None:
     """Auto-infer primers + library structure from FASTQ; emit LibraryReport JSON."""
     if round_map is None:
-        typer.secho(
+        _fail(
             "detect: --round-map is required for local FASTQs (the boundary is "
-            "inferred on the earliest round and checked on the others).",
-            fg=typer.colors.RED,
-            err=True,
+            "inferred on the earliest round and checked on the others). " + ROUND_MAP_FORMAT
         )
-        raise typer.Exit(code=2)
 
     _check_paired_r2("detect", fastq, paired_r2)
+    _require_inputs("detect", list(fastq) + list(paired_r2 or []))
     all_input_paths: list[Path] = list(fastq) + list(paired_r2 or [])
     all_basenames = [p.name for p in all_input_paths]
     if len(set(all_basenames)) != len(all_basenames):
@@ -332,7 +512,7 @@ def detect(
         )
         raise typer.Exit(code=2)
 
-    round_by_basename = _load_round_map(round_map)
+    round_by_basename = _load_round_map(round_map, "detect")
     sequences_by_round: dict[int, list[str]] = {}
     paired_mate_streams: dict[int, list[str]] | None = None
     read_source = "R1"
@@ -384,6 +564,22 @@ def detect(
     typer.echo(f"  status:          {report.status}")
     if report.failure_reason:
         typer.echo(f"  failure_reason:  {report.failure_reason}")
+    if report.status != "UNABLE_TO_INFER":
+        # What the user should check against the library design, so it does
+        # not take opening the JSON to see it. n_length_mode is the read length
+        # minus both constants, so it is the random region only when both
+        # constants sit in the same read.
+        if (
+            report.extraction_mode == "BOTH_PRIMERS_SINGLE_READ"
+            and report.n_length_mode is not None
+        ):
+            random_region = f"{report.n_length_mode} nt (most common length)"
+        else:
+            random_region = "- (measured only when both constants are in the same read)"
+        typer.echo(f"  primer_5p:       {report.primer_5p or '-'}")
+        typer.echo(f"  primer_3p:       {report.primer_3p or '-'}")
+        typer.echo(f"  random region:   {random_region}")
+        typer.echo(f"  orientation:     {report.orientation}")
     if report.status != "UNABLE_TO_INFER" and (report.primer_5p or report.primer_3p):
         typer.echo(STATUS_NOTE)
         _warn_about_inferred_library(report)
@@ -398,10 +594,14 @@ def extract(
     round_map: Path | None = typer.Option(
         None,
         "--round-map",
-        help="TSV mapping FASTQ file -> round number (required unless --sample-sheet).",
+        help="Tab-separated file with columns file and round_number (required unless "
+        "--sample-sheet).",
     ),
     sample_sheet: Path | None = typer.Option(
-        None, "--sample-sheet", help="Optional sample sheet for demultiplexing."
+        None,
+        "--sample-sheet",
+        help="TSV with columns srr, r1_path, r2_path, round, barcode (5' R1 barcodes); "
+        "replaces --round-map. See docs/cli.md.",
     ),
     paired_r2: list[Path] | None = typer.Option(
         None,
@@ -412,13 +612,14 @@ def extract(
         None,
         "--override-primer-5p",
         help="5' constant to trim in place of the inferred one, written as it reads "
-        "at the start of the reads.",
+        "right before the random region in the read.",
     ),
     override_primer_3p: str | None = typer.Option(
         None,
         "--override-primer-3p",
         help="3' constant to trim in place of the inferred one, written as it reads "
-        "at the end of the reads (a reverse primer as ordered is its reverse complement).",
+        "right after the random region in the read (a reverse primer as ordered is its "
+        "reverse complement).",
     ),
     extraction_mode: str | None = typer.Option(
         None,
@@ -429,17 +630,20 @@ def extract(
         "BOTH_PRIMERS_SINGLE_READ trims both.",
     ),
     rebuild: bool = typer.Option(
-        False, "--rebuild", help="Force re-extraction; overwrite existing outputs."
+        False,
+        "--rebuild",
+        help="Overwrite existing outputs. counts.parquet files are not touched: re-run "
+        "count and qc afterwards.",
     ),
     outdir: Path = typer.Option(..., "--outdir", help="Output directory."),
 ) -> None:
-    """Trim primers + extract random region per round.
+    """Trim primers and extract the random region per round.
 
-    ``--override-primer-5p`` / ``--override-primer-3p`` replace the inferred
-    primers, ``--extraction-mode`` the inferred mode; with any of them the
-    outputs go to ``<outdir>/overridden/``. Add ``--rebuild`` to overwrite the
-    baseline outputs in place and write ``extract_diff.tsv``, which compares
-    per-round read counts before and after.
+    --override-primer-5p / --override-primer-3p replace the inferred primers,
+    --extraction-mode the inferred mode; with any of them the outputs go to
+    OUTDIR/overridden/. Add --rebuild to overwrite the baseline outputs in
+    place instead and write extract_diff.tsv, which compares per-round read
+    counts before and after.
     """
     if extraction_mode is not None and extraction_mode not in _EXTRACTABLE_MODES:
         typer.secho(
@@ -470,20 +674,29 @@ def extract(
         raise typer.Exit(code=2)
 
     if sample_sheet is None and round_map is None:
-        typer.secho(
+        _fail(
             "extract: either --round-map or --sample-sheet is required "
-            "(per-round routing of input FASTQs).",
-            fg=typer.colors.RED,
-            err=True,
+            "(per-round routing of input FASTQs). " + ROUND_MAP_FORMAT
         )
-        raise typer.Exit(code=2)
+
+    if not library_report.exists():
+        _fail(
+            f"extract: library report not found: {library_report}; run detect first "
+            "(it writes library_report.json)."
+        )
+    if sample_sheet is not None:
+        # The sample sheet names the FASTQs to demultiplex: check it, its files
+        # and its barcodes before any output is written.
+        _check_sample_sheet(sample_sheet)
+    else:
+        _require_inputs("extract", all_input_paths)
 
     lr = read_library_report_json(library_report)
 
     # Round-map assignment when not using sample-sheet demux.
     rm: dict[str, int] = {}
     if round_map is not None:
-        rm = _load_round_map(round_map)
+        rm = _load_round_map(round_map, "extract")
         # Sanity-check inputs are covered.
         for fq in fastq:
             if fq.name not in rm:
@@ -552,14 +765,51 @@ def extract(
         # file, not a traceback.
         typer.secho(f"extract: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from e
+    except FileExistsError as e:
+        # Outputs of an earlier extraction are in the way (the runner refuses
+        # to overwrite them without --rebuild).
+        if not outdir.is_dir():
+            _fail(f"extract: {e}")
+        in_the_way = (
+            str(e)
+            .removeprefix("Output already exists: ")
+            .removesuffix(" Pass --rebuild to overwrite.")
+        ).rstrip(".")
+        has_override = (
+            override_primer_5p is not None
+            or override_primer_3p is not None
+            or extraction_mode is not None
+        )
+        if has_override:
+            _fail(
+                f"extract: {outdir / 'overridden'}/ already holds an override extraction "
+                f"({in_the_way}); remove it or choose another --outdir, or add --rebuild "
+                f"to overwrite the baseline in {outdir}."
+            )
+        _fail(
+            f"extract: {outdir} already holds an extraction ({in_the_way}); add --rebuild "
+            "to overwrite it, then re-run count and qc."
+        )
 
     if result.skipped:
         typer.secho(f"extract: skipped - {result.skipped_reason}", fg=typer.colors.YELLOW, err=True)
         raise typer.Exit(code=2)
 
-    typer.echo(f"extract: wrote {len(result.outputs)} files under {outdir}")
+    # Overrides without --rebuild write to <outdir>/overridden/, next to the manifest.
+    written_to = result.manifest_path.parent if result.manifest_path is not None else outdir
+    typer.echo(f"extract: wrote {len(result.outputs)} files under {written_to}")
     for p in result.outputs:
         typer.echo(f"  {p}")
+
+    # extract never writes counts.parquet, so any in a round folder it has just
+    # written was made from the previous extraction.
+    round_dirs = sorted(
+        {p.parent for p in result.outputs if re.fullmatch(r"round_\d+", p.parent.name)}
+    )
+    for round_dir in round_dirs:
+        stale = round_dir / "counts.parquet"
+        if stale.exists():
+            _warn(f"extract: note: {stale} is from the previous extraction; re-run count and qc.")
 
 
 def _parse_round_label(label: str) -> int:
@@ -587,17 +837,18 @@ def _parse_round_label(label: str) -> int:
 @app.command()
 def count(
     extracted: Path = typer.Argument(..., help="Extracted FASTA(.gz) file (output of `extract`)."),
-    round_label: str = typer.Option(..., "--round", help="Round label, e.g. R0 or 0."),
+    round_label: str = typer.Option(
+        ..., "--round", help="Round number, e.g. 0 (R0 is also accepted)."
+    ),
     outdir: Path = typer.Option(..., "--outdir", help="Output directory (round_NN/ subdir)."),
     from_pretrimmed_fastq: bool = typer.Option(
         False,
         "--from-pretrimmed-fastq",
         help=(
-            "Opt-in: count a pre-trimmed FASTQ (primers already stripped, "
-            "e.g. by AptaPLEX / EasyDIVER+ / external cutadapt). selexprep "
-            "cannot verify the trimming state and will warn at invocation. "
-            "Default behavior (no flag) hard-rejects FASTQ inputs to keep "
-            "the v0.1 pipeline contract `extract -> count` unambiguous."
+            "Count a FASTQ whose primers were already removed by another tool "
+            "(AptaPLEX, EasyDIVER+, cutadapt). selexprep cannot check the trimming "
+            "and prints a warning. Without this flag, FASTQ input is rejected, so "
+            "every counts.parquet comes from an `extract` output."
         ),
     ),
 ) -> None:
@@ -610,6 +861,7 @@ def count(
     # to count_fastq_pretrimmed and surfaces a loud "cannot verify trimming"
     # warning. FASTQ counting otherwise stays a library API
     # (selexprep.count.counter.count_round, used in the thesis pipeline).
+    _require_inputs("count", [extracted])
     name_lower = extracted.name.lower()
     is_fastq = name_lower.endswith((".fastq", ".fq", ".fastq.gz", ".fq.gz"))
 
@@ -619,7 +871,7 @@ def count(
             "got FASTQ.\n"
             "  - If you want selexprep's primer-aware extraction, run "
             "`selexprep extract` first, then count the emitted "
-            "extracted.fasta.gz / partial_*_extracted.fasta.gz file.\n"
+            "extracted.fasta.gz / partial_5p/3p_extracted.fasta.gz file.\n"
             "  - If your FASTQ is ALREADY primer-stripped by another tool "
             "(AptaPLEX, EasyDIVER+, external cutadapt), pass "
             "--from-pretrimmed-fastq to opt in. selexprep will not verify "
@@ -639,17 +891,22 @@ def count(
 
     r = _parse_round_label(round_label)
     round_dir = outdir / f"round_{r:02d}"
-    round_dir.mkdir(parents=True, exist_ok=True)
     out_parquet = round_dir / "counts.parquet"
 
+    # `extract` writes round_NN/<file>; a different NN from --round is most
+    # likely a typo that would overwrite another round's counts.
+    folder = re.fullmatch(r"round_(\d+)", extracted.parent.name)
+    if folder is not None and int(folder.group(1)) != r:
+        _warn(
+            f"count: warning: input is in {extracted.parent.name}/ but --round "
+            f"{round_label} writes {round_dir.name}/counts.parquet; check --round."
+        )
+    _warn_about_partial_input(extracted.name)
+
+    round_dir.mkdir(parents=True, exist_ok=True)
     if from_pretrimmed_fastq:
-        # Print AND log: the typer.secho is the user-facing safety footnote
-        # (Typer apps don't configure stdlib logging by default, so a bare
-        # logger.warning would be invisible to most CLI users). The
-        # logger.warning still goes out for downstream tooling that captures
-        # the selexprep.cli logger explicitly (e.g., qc/runner audit trails).
         typer.secho(
-            "WARNING: --from-pretrimmed-fastq accepts the input as-is. "
+            "count: warning: --from-pretrimmed-fastq accepts the input as-is. "
             "selexprep cannot verify that primers/adapters have been "
             "stripped; if they remain in the input, unique-sequence "
             "counts will be inflated. For primer-aware extraction, run "
@@ -657,17 +914,20 @@ def count(
             fg=typer.colors.YELLOW,
             err=True,
         )
-        logger.warning(
-            "Counting pre-trimmed FASTQ %s via --from-pretrimmed-fastq. "
-            "selexprep cannot verify that primers/adapters have been stripped; "
-            "if they remain in the input, unique-sequence counts will be "
-            "inflated. For selexprep's primer-aware extraction, use "
-            "`selexprep extract` then count the emitted FASTA.",
-            extracted,
-        )
         stats = count_fastq_pretrimmed(extracted, out_parquet)
     else:
         stats = count_fasta(extracted, out_parquet)
+
+    if stats["n_unique"] == 0:
+        # count_fasta writes no parquet for an empty input.
+        check = "the input" if from_pretrimmed_fastq else "the extract warnings"
+        _warn(
+            f"count: warning: {extracted} has no sequences, so no counts.parquet was "
+            f"written; check {check}."
+        )
+        if out_parquet.exists():
+            _warn(f"count: warning: {out_parquet} is from an earlier count and was not replaced.")
+        return
 
     typer.echo(f"counts.parquet -> {out_parquet}")
     typer.echo(f"  unique sequences: {stats['n_unique']:,}")
@@ -693,6 +953,7 @@ def qc(
     ),
 ) -> None:
     """Produce QC plots + depth-aware suspicion flags from a manifest."""
+    _require_inputs("qc", [manifest])
     result = run_qc(manifest, counts_dir=counts_dir, outdir=outdir)
     typer.echo(
         f"qc: {result.n_flags_raised} flag(s) raised; {len(result.plot_paths)} plot(s) written"
@@ -703,6 +964,24 @@ def qc(
         typer.echo(f"  plot: {p}")
     for f in result.flags:
         typer.echo(f"  [{f.severity.upper()}] {f.name}")
+
+    # qc reads whatever round_*/counts.parquet it finds; a round extracted but
+    # never counted is simply absent from the flags and plots, so say so.
+    counts_root = counts_dir if counts_dir is not None else manifest.parent
+    for r, extraction in result.rounds_without_counts:
+        if not _has_records(extraction):
+            _warn(
+                f"qc: warning: round {r} has no counts because its extraction {extraction} "
+                "holds no sequences; check the extract warnings and trim_reports.json."
+            )
+            continue
+        command = shlex.join(
+            ["selexprep", "count", str(extraction), "--round", str(r), "--outdir", str(counts_root)]
+        )
+        _warn(
+            f"qc: warning: round {r} was extracted but has no counts.parquet, so the "
+            f"counts-based flags and plots leave it out; run: {command}, then qc again."
+        )
 
 
 @app.command()
@@ -719,8 +998,10 @@ def run(
         "ena",
         "--backend",
         help=(
-            "Download backend (default 'ena' for paper-grade reproducibility; "
-            "use 'auto' for the convenience fallback chain)."
+            "Download backend: ena (default), auto, kingfisher or sra. ena downloads "
+            "from ENA only; a run ENA cannot serve fails. auto tries ENA, then "
+            "kingfisher and then the SRA Toolkit (prefetch + fasterq-dump) when they "
+            "are installed. kingfisher (GPL-3.0) and sra use only that tool."
         ),
     ),
     allow_manual_review: bool = typer.Option(
@@ -736,6 +1017,7 @@ def run(
     """Batch-process a list of accessions; emits per-dataset + corpus-level outputs."""
     from selexprep.run import run_batch
 
+    _require_inputs("run", [accessions])
     allowed_backends = {"auto", "ena", "kingfisher", "sra"}
     if backend not in allowed_backends:
         typer.secho(
@@ -754,6 +1036,7 @@ def run(
             backend=backend,  # type: ignore[arg-type]
             allow_manual_review=allow_manual_review,
             timeout_s=timeout_s,
+            progress=lambda line: typer.echo(line, err=True),
         )
     except ValueError as e:
         typer.secho(f"run: {e}", fg=typer.colors.RED, err=True)

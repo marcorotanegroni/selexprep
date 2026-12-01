@@ -6,12 +6,12 @@ every item will be implemented: some are deliberate scope boundaries (handled by
 downstream tools), others are possible future directions. The following are not
 supported:
 
-- **Read merging.** `PAIRED_END_SPLIT_PRIMERS` mode emits separate R1/R2 partial extractions; joined-count reconstruction requires bbmerge / vsearch / pear / flash and is not currently implemented.
+- **Read merging.** In `PAIRED_END_SPLIT_PRIMERS` mode (the primers on different mates), `extract` writes the trimmed R1 and R2 sides separately and `run` skips `count` and `qc` for those rounds. By hand, `count` warns on a `partial_*` input but still counts it, so do not pass it the `partial_*_extracted_R1`/`_R2` files: each holds part of the insert. To get full inserts now, merge each pair yourself when R1 and R2 overlap (2 × read length longer than 5' constant + random region + 3' constant), for example `vsearch --fastq_mergepairs r0_R1.fastq.gz --reverse r0_R2.fastq.gz --fastqout r0.fastq` (bbmerge, fastp or NGmerge also work). Merge the raw reads, not the `partial_*` outputs, then run `detect`, `extract` and `count` on the merged files as single-end: a round map that lists only them, and no `--paired-r2`. Pairs that do not overlap cannot be merged.
 - **Inferring degenerate primers.** `detect` infers constants over A, C, G and T. A primer with IUPAC codes can be supplied with `--override-primer-*`: cutadapt matches its codes, while the match rate in the manifest counts each code as a mismatch.
-- **Barcode inference.** Demultiplexing is sample-sheet driven only.
+- **Barcode inference.** Demultiplexing needs a sample sheet that lists the barcodes (see [Multiplexed FASTQ](cli.md#multiplexed-fastq)).
 - **DNA vs RNA classification from FASTQ.** RNA SELEX is sequenced as cDNA, so reads are A/C/G/T regardless. Assay type is read from SRA metadata when available; classification from FASTQ is not currently implemented.
 - **Clustering, motif discovery, sequence–structure motif scoring, binding-affinity prediction.** Handled by FASTAptameR, MEME / RaptGen-UI, APTANI2, RaptGen / DeepSELEX / AptaTrans respectively — `selexprep` outputs feed into these. APTANI2 reads the raw FASTQ of one round rather than the extracted FASTA, with the flanking constants and read length that `detect` reports as parameters.
-- **Parquet bit-identical reproducibility across `pyarrow` versions.** Only FASTA/TSV/JSON hashes are guaranteed deterministic; Parquet hashes are version-pinned in the manifest as advisory.
+- **Parquet bit-identical reproducibility across `pyarrow` versions.** Only FASTA/TSV/JSON outputs are byte-deterministic. `counts.parquet` is not hashed in the manifest, because Parquet bytes can change between `pyarrow` versions; the manifest records `pyarrow_version` instead. `count` and `qc` do not update the manifest.
 
 ## Benchmark (Tier 1 scorecard) — how to read the recovery numbers
 

@@ -20,6 +20,6 @@ deposit with the constants on different mates, and an `UNABLE_TO_INFER` safe
 failure on pre-trimmed reads. No network needed — the reports are bundled under
 `examples/data/` and `examples/regenerate_reports.sh` regenerates them.
 
-!!! note
-    Neither notebook is a performance benchmark. Recovery performance on
-    paper-documented deposits is reported in the **Tier 1 scorecard** (`benchmarks/`).
+> **Note:** Neither notebook is a performance benchmark. Recovery performance
+> on paper-documented deposits is reported in the **Tier 1 scorecard**
+> (`benchmarks/`).

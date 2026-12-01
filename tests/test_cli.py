@@ -227,50 +227,32 @@ def test_count_with_from_pretrimmed_fastq_succeeds(tmp_path: Path) -> None:
     assert counts_by_seq["GCATGCAT"] == 1
 
 
-def test_count_from_pretrimmed_fastq_logs_unverified_warning(
+def test_count_from_pretrimmed_fastq_prints_unverified_warning_once(
     tmp_path: Path,
 ) -> None:
-    """Opt-in path emits a loud warning that selexprep cannot verify the
-    trimming state."""
+    """Opt-in path prints one warning that selexprep cannot verify the
+    trimming state (on stderr; no second copy through logging)."""
     import gzip as _gzip
-    import logging
 
     fq = tmp_path / "pretrimmed.fastq.gz"
     with _gzip.open(fq, "wt", encoding="utf-8") as fh:
         fh.write("@r0\nACGT\n+\nIIII\n")
 
-    # CliRunner uses a separate logging context; we route the runner's
-    # stderr through a handler to capture the warning.
-    handler_records: list[logging.LogRecord] = []
-
-    class _Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            handler_records.append(record)
-
-    cli_logger = logging.getLogger("selexprep.cli")
-    handler = _Capture(level=logging.WARNING)
-    cli_logger.addHandler(handler)
-    try:
-        result = runner.invoke(
-            app,
-            [
-                "count",
-                str(fq),
-                "--round",
-                "R0",
-                "--outdir",
-                str(tmp_path / "out"),
-                "--from-pretrimmed-fastq",
-            ],
-        )
-    finally:
-        cli_logger.removeHandler(handler)
+    result = runner.invoke(
+        app,
+        [
+            "count",
+            str(fq),
+            "--round",
+            "R0",
+            "--outdir",
+            str(tmp_path / "out"),
+            "--from-pretrimmed-fastq",
+        ],
+    )
 
     assert result.exit_code == 0, result.output
-    pretrimmed_warnings = [
-        rec for rec in handler_records if "pre-trimmed FASTQ" in rec.getMessage()
-    ]
-    assert pretrimmed_warnings, "expected a 'cannot verify trimming' warning"
+    assert result.stderr.count("cannot verify") == 1
 
 
 def test_count_from_pretrimmed_fastq_flag_rejects_fasta_input(tmp_path: Path) -> None:

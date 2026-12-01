@@ -6,6 +6,62 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+The default outputs are the same as in 0.4.8: `library_report.json`,
+`selexprep_manifest.json`, the extracted FASTAs, `counts.parquet`,
+`flags.yaml`, `rounds.tsv` and `fetch_metadata.json`. This release makes
+selexprep easier to use for someone outside the lab that wrote it: clearer
+messages, progress lines, and documentation that answers the questions outside
+testers had.
+
+### Changed
+
+- **One-line errors and exit 2 for input problems.** A missing input file
+  (FASTQ, round map, library report, sample sheet, `count` input, `qc`
+  manifest, `run` accessions TSV), a malformed round map or sample sheet, and
+  an earlier extraction in `--outdir` without `--rebuild` now stop with one
+  line on stderr and exit 2. Before, most of these stopped with a traceback and
+  exit 1. The message for an earlier extraction names the files in the way.
+- **`inspect` and `fetch` explain ENA failures in one line.** They exit 1 when
+  ENA cannot be reached or its service keeps failing (an ENA service error
+  exited 2 before), and 2 when ENA rejects the accession.
+- **`extract` refuses to overwrite `trim_reports.json` or
+  `selexprep_manifest.json` without `--rebuild`**, as it already did for the
+  per-round FASTAs. A second extraction into the same `--outdir`, with other
+  rounds or another mode, used to rewrite the manifest silently. In a workflow
+  manager, declare both files as outputs of the `extract` rule.
+- **`run --stop-on-error` exits 1 when it stops.** It halted at the first
+  failed accession but exited 0. Without the flag, `run` still exits 0 once
+  `run_summary.tsv` is written.
+- **Progress on stderr.** `run` prints one line per accession and stage, and
+  `fetch` one line per downloaded run. A download retry says which attempt it
+  is and why.
+- **`inspect` prints the total size; `fetch --dry-run` prints the plan**: the
+  round and size of each run, the runs it would skip, and the total to
+  download. A dry run no longer creates empty `round_NN/` folders.
+- **`detect` prints what to check**: the called primers, the most common
+  random-region length and the orientation, next to the status.
+- **The `notes` column of `run_summary.tsv` is reworded.** A `FETCH_FAILED`
+  note states the ENA problem in one sentence, or, when only unassigned runs
+  were downloaded, how to build a round map from `manual_review.tsv`. An
+  `EXTRACT_REFUSED` note ends with the `extract` command to run with your own
+  primers. Columns and status values are unchanged.
+
+### Added
+
+- **New warnings, none of which changes an output or an exit code:**
+  - `fetch`: one round pools runs with different library names (for example
+    the simulated runs of PRJNA321551 next to the real ones).
+  - `extract`: the folder it really wrote (`out/overridden` after an
+    override), and, after `--rebuild`, each `counts.parquet` left from the
+    previous extraction.
+  - `count`: `--round` disagrees with the `round_NN/` folder of the input; the
+    input has no sequences; the input is one half of a split-primer pair, or a
+    one-sided extraction that keeps a constant.
+  - `qc`: an extracted round has no `counts.parquet`, with the `count` command
+    to run, or its extraction holds no sequences.
+  - Round map errors say the file must be tab-separated with the columns
+    `file` and `round_number`.
+
 ### Fixed
 
 - **No false "primer is not in the reads" warning for degenerate primers.**
@@ -21,31 +77,40 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   checked. The check now looks for any 13 bases of the full TruSeq and Nextera
   adapters. Only the warning changes: `known_adapter_hits` and the QC flags
   use the same probes as before.
-- **`run --stop-on-error` exits 1 when it stops.** It halted at the first
-  failed accession but exited 0. Without the flag, `run` still exits 0 once
-  `run_summary.tsv` is written.
 - **The first `selexprep --help` no longer takes about 20 seconds.** matplotlib
   is now imported only when `qc` draws its plots.
+- **`--help` texts** no longer show reStructuredText markup or internal
+  wording, and the message for a missing cutadapt no longer suggests `uv add`.
 
 ### Documentation
 
-- README: Install covers Python 3.10 or newer in a virtual environment, the
-  "from versions: none" error on older Python, Bioconda and the BioContainers
-  image, and points R users to selexprepR. The documentation pages are linked
-  under the title.
-- README: preview an accession with `inspect` before `run`, with the download
-  size of the quick-start deposit; the catalog example warns about large
-  deposits and about the limits of `--target`; PRJNA321551 mixes simulated
-  runs with real ones.
-- README: where the outputs go after a primer override, with and without
-  `--rebuild`, and that `count` and `qc` must be run again afterwards. A
-  single-round override keeps status `MEDIUM`; the README said the cap no
-  longer applied.
-- README: the enrichment example finds the rounds by itself instead of
-  assuming rounds 0, 3 and 6, and the columns of `counts.parquet` are
-  described.
-- `docs/cli.md`: the round map format, and exit codes and output streams.
-  `docs/batch.md`: how to call the stages from Snakemake or Nextflow.
+- README: what input selexprep expects; Install with Python 3.10 or newer in a
+  virtual environment, Bioconda, the BioContainers image and a pointer to
+  selexprepR; links to the documentation pages; absolute links, so the PyPI
+  page works; citation of the concept DOI and of the reanalysed deposit.
+- README: what to check after `detect` (status table, `primer_3p`, adapter
+  read-through); where outputs go after an override, with and without
+  `--rebuild`; an enrichment example that finds the rounds by itself; feeding
+  the counts to downstream tools; merging paired reads first when the primers
+  are on different mates; what to do when `fetch` finds no round numbers or
+  `detect` cannot infer the primers after `run`. A single-round override keeps
+  status `MEDIUM`; the README said the cap no longer applied.
+- README: preview an accession with `inspect` before `run`; the size of the
+  quick-start deposit; large deposits and the limits of `catalog list
+  --target`; PRJNA321551 mixes simulated runs with real ones.
+- `docs/cli.md`: every option of every command, the round map and sample sheet
+  formats, the catalog columns, exit codes and output streams.
+  `docs/batch.md`: calling the stages from Snakemake or Nextflow.
+  `docs/api.md`: the manifest fields and `counts.parquet` columns, in plain
+  Markdown. `docs/library-report.md`: status thresholds.
+- Notebook 01 ends with the enrichment table and runs without an activated
+  environment.
+
+### Packaging
+
+- CI and the PyPI classifiers include Python 3.13.
+- The Dockerfile and `selexprep.def` install a compiler while building, so they
+  should build on arm64, where cutadapt has no wheel (not tested here).
 
 ## [0.4.8] - 2026-11-21
 
