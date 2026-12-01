@@ -11,7 +11,8 @@
 ## Sections
 
 - [Quick start](quickstart.md) — single accession, start to finish
-- [Batch tutorial](batch.md) — many accessions with `run`
+- [Your own reads](own-reads.md) — what to check after `detect`, adapter read-through, orientation, paired-end, downstream tools
+- [Batches and workflow managers](batch.md) — many accessions with `run`; Snakemake and Nextflow
 - [LibraryReport reference](library-report.md) — every field of the inference output explained
 - [CLI reference](cli.md) — all eight `selexprep` subcommands
 - [API reference](api.md) — reading the outputs from Python; manifest fields and `counts.parquet` columns

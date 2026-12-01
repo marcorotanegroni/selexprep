@@ -451,7 +451,8 @@ def _process_one_accession(
             notes=(
                 "PAIRED_END_SPLIT_PRIMERS: count + qc skipped. R1 and R2 "
                 "cover different parts of the insert; joining by read ID "
-                "alone is biologically wrong without merging (v0.2)."
+                "alone is wrong: merge overlapping pairs first and run the "
+                "merged reads as single-end."
             ),
             extraction_mode=lr.extraction_mode,
             required_action=lr.required_action,

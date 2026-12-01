@@ -170,7 +170,7 @@ def fetch(
         False,
         "--allow-manual-review",
         help=(
-            "NONE-confidence runs are downloaded to round_unknown/ and "
+            "Runs with no round number are downloaded to round_unknown/ and "
             "surfaced in manual_review.tsv; they NEVER enter rounds.tsv."
         ),
     ),
@@ -412,8 +412,10 @@ def _warn_about_inferred_library(report: LibraryReport) -> None:
                 f"detect: warning: the inferred {side} primer ({primer}) contains the "
                 f"{adapter} sequencing adapter. The reads run past the library construct "
                 "into the adapter, so this call may be the adapter, or your constant with "
-                "adapter appended. Check it against your library design; if it is not your "
-                "constant, give your own primers to `extract` with --override-primer-5p / "
+                "adapter appended. If the random-region length above is longer than your "
+                "design, your 3' constant is probably inside it. Check it against your "
+                "library design; if it is not your constant, give your own primers to "
+                "`extract` with --override-primer-5p / "
                 "--override-primer-3p (README: Using your own reads)."
             )
     one_sided = {
@@ -472,7 +474,7 @@ def detect(
     round_map: Path | None = typer.Option(
         None,
         "--round-map",
-        help="Tab-separated file with columns file and round_number (required for local FASTQs).",
+        help="Tab-separated file with columns file and round_number (required).",
     ),
     paired_r2: list[Path] | None = typer.Option(
         None,
@@ -641,9 +643,9 @@ def extract(
 
     --override-primer-5p / --override-primer-3p replace the inferred primers,
     --extraction-mode the inferred mode; with any of them the outputs go to
-    OUTDIR/overridden/. Add --rebuild to overwrite the baseline outputs in
-    place instead and write extract_diff.tsv, which compares per-round read
-    counts before and after.
+    OUTDIR/overridden/. Add --rebuild to write into OUTDIR itself instead;
+    over an earlier extraction it replaces it and writes extract_diff.tsv,
+    which compares per-round read counts before and after.
     """
     if extraction_mode is not None and extraction_mode not in _EXTRACTABLE_MODES:
         typer.secho(
@@ -784,7 +786,7 @@ def extract(
             _fail(
                 f"extract: {outdir / 'overridden'}/ already holds an override extraction "
                 f"({in_the_way}); remove it or choose another --outdir, or add --rebuild "
-                f"to overwrite the baseline in {outdir}."
+                f"to write into {outdir} itself (replacing any extraction there)."
             )
         _fail(
             f"extract: {outdir} already holds an extraction ({in_the_way}); add --rebuild "
@@ -1008,7 +1010,7 @@ def run(
         False,
         "--allow-manual-review",
         help=(
-            "NONE-confidence runs are downloaded to round_unknown/ and "
+            "Runs with no round number are downloaded to round_unknown/ and "
             "surfaced in manual_review.tsv; they NEVER enter rounds.tsv."
         ),
     ),

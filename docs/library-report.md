@@ -19,7 +19,9 @@ copy of it, are in the [API reference](api.md); worked real examples are in
 - Both are written as they read in the FASTQ, left to right. `primer_3p` is
   the 3' constant that follows the random region in the read: for a library
   read from the forward primer, your reverse primer as ordered,
-  reverse-complemented.
+  reverse-complemented. In `PAIRED_END_SPLIT_PRIMERS` mode `primer_3p` is
+  still given in this forward orientation; in the R2 FASTQ it appears
+  reverse-complemented at the start of the read.
 - `variants_5p`, `variants_3p` — top candidates with read counts.
 
 ### Biology — `extraction_mode`
@@ -131,7 +133,7 @@ primers fit that run's reads badly, for example because it carries a different
 construct or its reads are in the opposite orientation.
 
 > **Note:** Single-round deposits cap `status` at `MEDIUM` (cross-round
-> persistence is unavailable). Below 500 sequences in the earliest round,
+> persistence is unavailable). Below 500 reads in the earliest round,
 > `detect` refuses outright.
 
 ## Known limits

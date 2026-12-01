@@ -12,8 +12,8 @@ from __future__ import annotations
 import gzip
 import json
 from pathlib import Path
+from typing import Any
 
-import click
 import pandas as pd
 import pytest
 import typer
@@ -179,8 +179,8 @@ def test_extract_existing_override_is_one_line(tmp_path, monkeypatch):
     assert result.exit_code == 2
     assert result.stderr == (
         f"extract: {outdir / 'overridden'}/ already holds an override extraction (x); remove "
-        "it or choose another --outdir, or add --rebuild to overwrite the baseline in "
-        f"{outdir}.\n"
+        "it or choose another --outdir, or add --rebuild to write into "
+        f"{outdir} itself (replacing any extraction there).\n"
     )
 
 
@@ -579,10 +579,11 @@ def test_missing_round_map_option_shows_the_format(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _command(name: str) -> click.Command:
-    group = typer.main.get_command(cli.app)
-    assert isinstance(group, click.Group)
-    return group.commands[name]
+def _command(name: str) -> Any:
+    # Typer 0.26+ vendors click, so read the commands without importing click.
+    commands = getattr(typer.main.get_command(cli.app), "commands", None)
+    assert commands is not None
+    return commands[name]
 
 
 def _help_texts(name: str) -> list[str]:

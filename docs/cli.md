@@ -36,7 +36,14 @@ Writes `OUT/rounds.tsv` (the trusted round→file map consumed by
   separately; they must be on `PATH`.
 - `--dry-run` downloads no FASTQ: it prints the plan, with the round each run
   gets and the total size to download, and writes `rounds.tsv` and
-  `fetch_metadata.json`.
+  `fetch_metadata.json`. Before running, check the total size, how many
+  rounds got a number (one round caps the status at `MEDIUM`) and whether the
+  earliest round is there: inference works best on an early, diverse round.
+- In the plan each run shows `SRR -> round N (CONFIDENCE, field)`: the
+  metadata field the round number was read from and how directly (`HIGH` or
+  `MEDIUM`). Runs with no round number are shown as unassigned. This rates the
+  round number only; it is not the `LibraryReport` `status` that `detect`
+  gives later.
 - Runs without a round number are skipped, and `fetch` lists them in a
   warning. The download is refused only when no run has one (see below). With
   `--allow-manual-review` the unassigned runs are downloaded into
@@ -46,6 +53,11 @@ Writes `OUT/rounds.tsv` (the trusted round→file map consumed by
   libraries: `count` pools every run of a round, which is right for replicates
   of one selection and wrong for parallel selections.
 - When ENA cannot be reached, `fetch` stops with a one-line message.
+- Re-running `fetch` into the same `--outdir` skips runs whose FASTQs are
+  already there and valid, and downloads partial or corrupt ones again; the
+  `ena` backend checks each file against ENA's MD5. Where compute nodes have
+  no internet, run `fetch` on a node that does, then run the other stages on
+  `OUT/rounds.tsv`.
 
 Exit codes: 2 when the accession is refused, 1 when some downloads failed (see
 [Exit codes](#exit-codes-and-output-streams)).
@@ -59,7 +71,8 @@ To go on, assign the rounds yourself:
 1. Download the runs into `round_unknown/`:
 
     ```bash
-    selexprep fetch ACC --outdir OUT --allow-manual-review
+    selexprep fetch ACC --outdir OUT --allow-manual-review --dry-run   # writes manual_review.tsv, no download
+    selexprep fetch ACC --outdir OUT --allow-manual-review             # downloads to OUT/round_unknown/
     ```
 
     `OUT/manual_review.tsv` lists each downloaded FASTQ with the columns
@@ -83,7 +96,7 @@ To go on, assign the rounds yourself:
         --round-map my_rounds.tsv --outdir OUT
     selexprep extract OUT/round_unknown/SRR0000001.fastq.gz OUT/round_unknown/SRR0000002.fastq.gz \
         --library-report OUT/library_report.json --round-map my_rounds.tsv --outdir OUT
-    selexprep count OUT/round_00/extracted.fasta.gz --round 0 --outdir OUT   # once per round
+    for f in OUT/round_[0-9]*/*extracted.fasta.gz; do d=$(dirname "$f"); selexprep count "$f" --round "${d##*round_}" --outdir OUT; done
     selexprep qc OUT/selexprep_manifest.json
     ```
 
@@ -109,9 +122,10 @@ primers, the most common random-region length and the orientation.
 `--round-map` is required (detect infers the boundary on the earliest round);
 for fetched data, pass the `rounds.tsv` that `fetch` wrote. Every input file
 must be in the round map. `--paired-r2` enables split-primer paired-end
-detection: give it once per R2 file, one R2 per R1, and list the R2 files in
-the round map too. `detect` holds the reads of every round in memory;
-`--max-reads-per-round` subsamples each round with `--sampling-seed`. See the
+detection: give it once per R2 file, one R2 per R1 in the same order, and list
+the R2 files in the round map too. `detect` reads every round into memory
+before it subsamples: `--max-reads-per-round` (with `--sampling-seed`) shortens
+its run time, not its peak memory. See the
 [LibraryReport reference](library-report.md).
 
 ## Round map
@@ -129,7 +143,8 @@ round_01.fastq.gz	1
 `file` is matched by file name only; any directory part is ignored, so input
 file names must be unique (if every round is in its own folder as `R1.fastq.gz`,
 link or copy them to distinct names first). Files that share a `round_number`
-are pooled into one `round_NN/`. You can write the file in a text editor, or
+are pooled into one `round_NN/`. Round `r` is written to `round_{r:02d}/`.
+You can write the file in a text editor, or
 save it from Excel as *Tab delimited text*. For fetched data, `fetch` writes it
 as `rounds.tsv`.
 
@@ -205,6 +220,8 @@ in front of the 5' constant, so it usually misses that constant (for example
 instead:
 
 ```bash
+printf 'file\tround_number\npooled.fastq.gz\t0\n' > pooled_map.tsv   # one-line round map for the pooled file
+
 # 1. Demultiplex: extract with any report detect gave on the pooled file
 #    (a report that is UNABLE_TO_INFER is refused before demultiplexing)
 selexprep detect pooled.fastq.gz --round-map pooled_map.tsv --outdir pool_detect
@@ -225,8 +242,7 @@ selexprep extract pooled.fastq.gz --library-report out/library_report.json \
     --sample-sheet sheet.tsv --outdir out_final
 ```
 
-Then run `count` for every round and `qc` on `out_final`. In step 1,
-`pooled_map.tsv` is a one-line round map for the pooled file. If `detect`
+Then run `count` for every round and `qc` on `out_final`. If `detect`
 returns `UNABLE_TO_INFER` on it, add `--override-primer-3p` with your 3'
 constant to the step 1 `extract`; the demultiplexed files are then under
 `demux_tmp/overridden/demux/`. Running `extract`
@@ -243,10 +259,11 @@ selexprep count EXTRACTED.fasta.gz --round N --outdir OUT [--from-pretrimmed-fas
 Writes `OUT/round_NN/counts.parquet`, one row per unique sequence: `sequence`,
 `reads`, `rank` (1 = most reads) and `rpm`, reads per million extracted reads
 in that round (`reads` / reads in the input FASTA × 10⁶). Columns and ties are
-described in the [API reference](api.md#countsparquet). `--round` takes `2`,
-`02` or `R2`. `count` warns when `--round` differs from the `round_NN/` folder
-of its input, when the input is a `partial_*` file, and when the input holds no
-reads; for an empty input it writes no `counts.parquet`.
+described in the [API reference](api.md#countsparquet). `--round` takes `2` or
+`02` (`R2` is also accepted and means round 2, not read 2). `count` warns when
+`--round` differs from the `round_NN/` folder of its input, when the input is
+a `partial_*` file, and when the input holds no reads; for an empty input it
+writes no `counts.parquet`.
 
 `--from-pretrimmed-fastq` opts into counting an externally-trimmed FASTQ
 (warns); by default FASTQ input is rejected to keep the `extract → count`
@@ -263,7 +280,8 @@ folder unless `--counts-dir` is given); writes four PNGs (read retention,
 primer match per round, N-length distribution, per-round panel) and a
 depth-aware `flags.yaml` to `qc/` next to the manifest unless `--outdir` is
 given. It warns on stderr for each round that was extracted but has no
-`counts.parquet`, with the `count` command to run.
+`counts.parquet`, with the `count` command to run. The flags are explained in
+[QC flags](own-reads.md#qc-flags).
 
 ## `run` — batch driver
 
@@ -350,8 +368,19 @@ print(hits[["bioproject_id", "target", "chemistry", "n_rounds"]])
 ```
 
 Check substring hits by hand: `"IgE"` also matches "Aspergillus *niger*".
-`n_rounds` and `n_random` are free text ("six rounds"). Before downloading a
-hit, preview it:
+`n_rounds` and `n_random` are free text ("six rounds").
+
+Each field has a `<field>_curation` column: `concordant` (both extractions
+agree), `single_source:claude` or `single_source:codex` (only one found it),
+`adjudicated` (a disagreement resolved against the sources), `verified` (a
+single-source value checked against the benchmark) or `not_stated`.
+`study_type` is `aptamer_selection`, `tf_ht_selex`, `method_or_other` or
+`not_selex`; aptamer selections that `fetch` can download are
+`m[(m.study_type == "aptamer_selection") & ~m.bioproject_id.str.contains(":")]`.
+`fetchable: yes` means only that the reads are in INSDC: `fetch --dry-run`
+shows whether any run gets a round number.
+
+Before downloading a hit, preview it:
 
 ```bash
 selexprep inspect PRJDB19098                         # runs and file sizes, no download
@@ -366,17 +395,18 @@ Summaries go to stdout; warnings, progress lines and errors go to stderr.
 |---|---|
 | 0 | The stage finished. |
 | 1 | A runtime failure: ENA could not be reached, or its service kept failing (`inspect`, `fetch`), some downloads of `fetch` failed, `catalog show` did not find the accession, or `run --stop-on-error` stopped at a failed accession. |
-| 2 | Bad arguments or input refused before any work: a missing input file, a malformed round map or sample sheet, a truncated or corrupt gzip FASTQ, an accession ENA does not know, `fetch` refusing an accession with no round numbers, `extract` refusing an `UNABLE_TO_INFER` report, or `extract` finding an earlier extraction in `--outdir` without `--rebuild`. |
+| 2 | Bad arguments or input refused before any work: a missing input file, a malformed round map or sample sheet, a truncated or corrupt gzip FASTQ, an accession ENA does not know, `fetch` refusing an accession with no round numbers, `extract` refusing an `UNABLE_TO_INFER` report, cutadapt stopping on an input (for example R1 and R2 files that are not properly paired), or `extract` finding an earlier extraction in `--outdir` without `--rebuild`. |
 
 Exit code 0 does not mean the data are usable:
 
 - `detect` exits 0 when it returns `UNABLE_TO_INFER`: read `status` from
   `library_report.json`.
-- `detect` also exits 0, with `UNABLE_TO_INFER` (fewer than 500 sequences),
+- `detect` also exits 0, with `UNABLE_TO_INFER` (fewer than 500 reads),
   when a file is not FASTQ at all.
 - `extract` exits 0 when it kept few or no reads. It warns on stderr when an
   input kept under half of its reads (`<file>: kept X of Y reads`); compare
   `n_out` with `n_in` in `OUT/trim_reports.json`, or look at
   `OUT/qc/read_retention.png`.
+- `qc` exits 0 whatever flags it raises: read `qc/flags.yaml`.
 - `run` exits 0 once `run_summary.tsv` is written, even if some accessions
   failed: check its `status` column, or pass `--stop-on-error`.

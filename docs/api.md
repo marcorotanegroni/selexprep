@@ -2,10 +2,11 @@
 
 Stages are run through the [CLI](cli.md). From Python, call `selexprep` as a
 subprocess, as
-[`01_offline_toy_pipeline.ipynb`](examples.md) does. The stable Python surface
-is the output files that the loaders below read and the curated metadata
-functions in `selexprep.catalog` (see `STABILITY.md`). The loaders, like other
-modules, may change within the 0.x series.
+[`01_offline_toy_pipeline.ipynb`](examples.md) does. Stable within 0.x: the
+output files themselves (their fields and columns) and the curated-metadata
+functions in `selexprep.catalog` (see `STABILITY.md`). The loaders below are a
+convenience and may change within 0.x; `json.load` and `pandas.read_parquet`
+always work on the same files.
 
 ## Running a stage from Python
 
@@ -107,3 +108,10 @@ counts (`library_report.json` does not record an override): only
 `BOTH_PRIMERS_SINGLE_READ` counts are random regions. When the input holds no
 reads, `count` writes no `counts.parquet`. In R, read the file with
 `arrow::read_parquet()`.
+
+## `trim_reports.json`
+
+A list with one object per input FASTQ: `cutadapt_cmd` (the command, input
+FASTQ(s) last), `n_in` and `n_out` (reads in and kept), `return_code`, and
+`output_paths` (its `round_NN/` folder gives the round). Retention is
+`n_out` / `n_in`.

@@ -81,6 +81,10 @@ testers had.
   is now imported only when `qc` draws its plots.
 - **`--help` texts** no longer show reStructuredText markup or internal
   wording, and the message for a missing cutadapt no longer suggests `uv add`.
+  The notes in `flags.yaml` and `run_summary.tsv` for split-primer reads no
+  longer promise read merging in v0.2; they say to merge overlapping pairs
+  first.
+- **The tests pass with typer 0.26 and later**, which no longer install click.
 
 ### Documentation
 
@@ -98,6 +102,16 @@ testers had.
 - README: preview an accession with `inspect` before `run`; the size of the
   quick-start deposit; large deposits and the limits of `catalog list
   --target`; PRJNA321551 mixes simulated runs with real ones.
+- `docs/own-reads.md` (new): what to check after `detect`, reads that run into
+  the adapter, both orientations, QC flags, paired-end merging, a single round,
+  `UNABLE_TO_INFER`, and feeding the counts to downstream tools. The README
+  keeps the main path and links there.
+- README: a "Getting help" section; the local-FASTQ recipe stops after
+  `detect` to check the call before `extract`; benchmark numbers in the
+  headline.
+- `docs/batch.md`: the columns and status values of `run_summary.tsv`.
+  `docs/api.md`: `trim_reports.json`. `docs/quickstart.md`: how to check
+  the result of `run`.
 - `docs/cli.md`: every option of every command, the round map and sample sheet
   formats, the catalog columns, exit codes and output streams.
   `docs/batch.md`: calling the stages from Snakemake or Nextflow.
