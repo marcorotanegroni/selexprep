@@ -8,7 +8,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 The default outputs are the same as in 0.4.8: `library_report.json`,
 `selexprep_manifest.json`, the extracted FASTAs, `counts.parquet`,
-`flags.yaml`, `rounds.tsv` and `fetch_metadata.json`. This release makes
+`flags.yaml`, `rounds.tsv` and `fetch_metadata.json`. The one exception is the
+free-text `note` of the `requires_read_merging_for_full_insert` flag in
+`flags.yaml`, which no longer promises read merging in v0.2; the flag itself,
+its severity and when it is raised are unchanged. This release makes
 selexprep easier to use for someone outside the lab that wrote it: clearer
 messages, progress lines, and documentation that answers the questions outside
 testers had.
