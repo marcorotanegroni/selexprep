@@ -107,8 +107,17 @@ testers had.
   --target`; PRJNA321551 mixes simulated runs with real ones.
 - `docs/own-reads.md` (new): what to check after `detect`, reads that run into
   the adapter, both orientations, QC flags, paired-end merging, a single round,
-  `UNABLE_TO_INFER`, and feeding the counts to downstream tools. The README
+  `UNABLE_TO_INFER`, and feeding the counts to downstream tools. It starts with
+  the local-FASTQ commands, so the documentation site has them too; the README
   keeps the main path and links there.
+- The README is shorter. The full output layout and the curated-metadata
+  details moved to `docs/api.md`, the PRJNA321551 note to
+  `docs/limitations.md`, and how to read the benchmark scorecard to
+  `benchmarks/README.md`. Each instruction is written out in full once, with
+  links elsewhere.
+- `--rebuild` overwrites only files with the same names: the docs now say to
+  delete a `partial_*` FASTA left by an earlier one-sided extraction before
+  counting, since the `count` loop would count it too.
 - README: a "Getting help" section; the local-FASTQ recipe stops after
   `detect` to check the call before `extract`; benchmark numbers in the
   headline.

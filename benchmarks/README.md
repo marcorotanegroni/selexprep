@@ -134,12 +134,21 @@ paper primer from raw reads; the *specificity* and *adapter-control* arms are
 negative controls where the correct behavior is **no call** (the reads carry
 no library constant, or are not SELEX at all). A "partial" or "mismatch" is a
 difference between what the reads carry and the constant as published, not a
-wrong boundary; whether the call then extracts every round is measured
-separately, under [Extraction yield](#extraction-yield-per-run).
+wrong boundary: deposited reads can run through into adapter or cloning
+sequence, or carry several co-dominant constants, and `detect` reports what is
+in the reads rather than the paper sequence. Whether the call then extracts
+every round is measured separately, under
+[Extraction yield](#extraction-yield-per-run).
 The *N* column is the mode of the extracted random-region length against the
 paper-reported length; it is blank where a single-read extraction is not
 attempted (PRJNA1395820 is paired-end with split primers, so `detect` asks for
 read merging rather than forcing an R1-only call).
+
+The recovery arm is small and hand-picked: 7 deposits whose library is
+documented in a paper, not a random sample. Report exact, partial and miss
+counts separately, never as one rate. Some rows share a lab or library family
+(PRJDB9110 and PRJDB9111 both come from the RaptRanker paper), so there are
+fewer independent constructs than rows.
 
 PRJNA883192 was **withdrawn from the scored set** (`verified=false`) because its
 3′ constant could only be resolved from the deposited reads themselves: scoring

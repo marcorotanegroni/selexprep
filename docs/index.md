@@ -2,7 +2,9 @@
 
 **Accession-first preprocessing for public HT-SELEX datasets with primer auto-inference.**
 
-> `selexprep` is not another aptamer-analysis suite. It is the missing accession-to-clean-library preprocessing layer, with primer inference, uncertainty reporting, random-region extraction, and reproducible outputs.
+Give it SELEX FASTQ files (your own, or an ENA/SRA accession). It finds the
+constant primers, cuts out the random region and writes read counts per unique
+sequence per round, plus QC.
 
 > **Install:** `pip install selexprep` (Python 3.10 or newer), or
 > `mamba install -c conda-forge -c bioconda selexprep`. Source and issues on
@@ -11,7 +13,7 @@
 ## Sections
 
 - [Quick start](quickstart.md) — single accession, start to finish
-- [Your own reads](own-reads.md) — what to check after `detect`, adapter read-through, orientation, paired-end, downstream tools
+- [Your own reads](own-reads.md) — the recipe for local FASTQs, then what to check after `detect`, adapter read-through, orientation, paired-end, downstream tools
 - [Batches and workflow managers](batch.md) — many accessions with `run`; Snakemake and Nextflow
 - [LibraryReport reference](library-report.md) — every field of the inference output explained
 - [CLI reference](cli.md) — all eight `selexprep` subcommands
@@ -28,8 +30,6 @@ to the latest version and lists the DOI of every release. Citation metadata is
 in [`CITATION.cff`](https://github.com/marcorotanegroni/selexprep/blob/main/CITATION.cff).
 
 When you reanalyse a public deposit, also cite the original study: its
-accession (recorded as `accession`, `bioproject_id` and `runs` in
-`selexprep_manifest.json` when you used `run`) and the associated publication.
+accession (`run` records it in `selexprep_manifest.json`) and its publication.
 `selexprep catalog show <ACC>` prints `paper_doi` when the catalog has it, which
-is rare for INSDC deposits; otherwise look up the study on its ENA or NCBI
-BioProject page.
+is rare; otherwise look up the study on ENA or NCBI BioProject.

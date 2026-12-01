@@ -7,10 +7,10 @@ A suggested path for a first-time user, in order:
 [`01_offline_toy_pipeline.ipynb`](01_offline_toy_pipeline.ipynb) runs the full
 `detect → extract → count → qc` pipeline on a tiny synthetic library — **no
 network, no accession, no HPC** — and ends by reading the counts back into a
-table of enrichment across rounds. It's the fastest way to see what each stage
-consumes and produces, and the annotated walkthrough of the by-hand path for reads that end at the 3'
-constant; for reads that run into the adapter, see
-[what to check](../README.md#using-your-own-reads-what-to-check).
+table of enrichment across rounds. It is the fastest way to see what each stage
+consumes and produces, with an annotated walkthrough of the by-hand path. That
+path fits reads that end at the 3' constant; for reads that run into the
+adapter, see [what to check](../README.md#using-your-own-reads-what-to-check).
 
 Read it on GitHub as is, or run it: it needs only the notebook file and an
 environment with selexprep and Jupyter.
@@ -55,6 +55,4 @@ required_action, …) on cached real `detect` outputs (0.4.7) for four public
 deposits: a `HIGH` clean recovery, a `HIGH` call whose 3′ constant is shorter
 than the published one, a `MEDIUM` one-round paired-end deposit with the
 constants on different mates, and an `UNABLE_TO_INFER` safe failure on
-pre-trimmed reads. No network needed: the reports are under `data/`
-(`regenerate_reports.sh` is the maintainer script that rebuilds them). Read
-this once and the JSON in your own `out/` folders stops being opaque.
+pre-trimmed reads. No network needed: the reports are under `data/`.

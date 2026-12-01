@@ -1,10 +1,11 @@
 # LibraryReport reference
 
-`detect` emits a `LibraryReport` (JSON) — the heart of `selexprep`. It records
-what primers were found, how confident the call is, and what to do next. The key
-design choice: **biology, workflow, and file layout are separate axes**, read
-together. How to load the report from Python, and the manifest that carries a
-copy of it, are in the [API reference](api.md); worked real examples are in
+`detect` writes a `LibraryReport` (JSON): the primers it found, how confident
+the call is, and what to do next. Three groups of fields are read together:
+`extraction_mode` says what the library looks like, `required_action` what you
+must do, and `read_source` how the reads are laid out in files. How to load
+the report from Python, and the manifest that carries a copy of it, are in the
+[API reference](api.md); worked real examples are in
 [`02_library_report_interpretation.ipynb`](examples.md).
 
 ## Fields
@@ -30,18 +31,22 @@ copy of it, are in the [API reference](api.md); worked real examples are in
   manifest but not used.
 - `FIVE_PRIME_ONLY` / `THREE_PRIME_ONLY` — one flank; N bounded on one side.
 - `PAIRED_END_SPLIT_PRIMERS` — 5' on R1, 3' on R2: the primers are on
-  different mates (needs merging; see [Limitations](limitations.md)).
+  different mates (needs merging; see [Paired-end reads](own-reads.md#paired-end-reads)).
 - `UNABLE_TO_EXTRACT` — neither flank usable.
 
 `full_insert_recovered` (bool) is `True` only for `BOTH_PRIMERS_SINGLE_READ`.
 
 ### Workflow — `required_action`
 - `NONE` — proceed.
-- `MANUAL_PRIMERS_REQUIRED` — supply `--override-primer-*` (or hand-edit the report).
-- `READ_MERGING_RECOMMENDED` — paired split; full-insert recovery needs read merging, not yet implemented.
+- `MANUAL_PRIMERS_REQUIRED` — pass `--override-primer-5p` / `--override-primer-3p` to `extract`.
+- `READ_MERGING_RECOMMENDED` — paired split; full-insert recovery needs read merging, which `selexprep` does not do.
 
 ### File layout — `read_source`
-`R1` / `R2` / `R1_AND_R2` / `INTERLEAVED` / `UNKNOWN`.
+- `R1` — `detect` read single FASTQs (no `--paired-r2`).
+- `R1_AND_R2` — `detect` was also given the R2 mates with `--paired-r2`.
+- `R2`, `INTERLEAVED`, `UNKNOWN` — allowed by the schema but not written by
+  this version. An interleaved FASTQ is not split into mates: `detect` reads
+  every record as a single-end read, so split it into R1 and R2 files first.
 
 ### Adapters — `known_adapter_hits`
 Sequencing adapters seen (TruSeq, Nextera, …), recorded as counts and never
@@ -55,13 +60,9 @@ the adapter. A large `known_adapter_hits` means the same.
 
 ### Quality + N-region
 - `match_rate_5p/3p`, `position_consistency_5p/3p` — how cleanly each constant
-  sits at its flank, measured where it actually is (a run-specific tag outside
-  the constant shifts it away from the read edge).
+  sits at its flank, measured where the constant sits even when a run-specific
+  tag shifts it from the read edge.
 - `n_length_mode`, `n_length_distribution`, `n_length_confidence`.
-
-With `--override-primer-*`, the report in the manifest carries the evidence of
-the supplied primers: their match rates on the earliest round and, in
-single-read modes, the random-region lengths after trimming.
 
 ### Confidence + reproducibility
 - `confidence` (0–1) and `status`: `HIGH` / `MEDIUM` / `LOW` / `UNABLE_TO_INFER`
@@ -82,8 +83,7 @@ between 0 and 1, and a signal that cannot be measured counts as 0:
 | `n_length_confidence` | 0.10 | 0.05 |
 | no primer candidate was dropped as an adapter | 0.05 | 0.05 |
 
-`status` follows from `confidence` with these cut-offs (the values of this
-version; they may be retuned as the benchmark grows):
+`status` follows from `confidence` with these cut-offs:
 
 | `status` | `confidence` | What to do |
 |---|---|---|
@@ -94,8 +94,9 @@ version; they may be retuned as the benchmark grows):
 
 A primer override does not raise `status`: the report `extract` writes into
 the manifest keeps the status of `library_report.json`, except that
-`UNABLE_TO_INFER` becomes `MEDIUM`. Your primers are recorded under
-`parameters` in the manifest.
+`UNABLE_TO_INFER` becomes `MEDIUM`. Its match rates (on the earliest round)
+and, in single-read modes, its random-region lengths are measured for your
+primers. Your primers are recorded under `parameters` in the manifest.
 
 ## How detection maps to mode + action
 
@@ -122,8 +123,8 @@ pool of one sequence).
 ## Safe failure
 
 When `status == UNABLE_TO_INFER` or `extraction_mode == UNABLE_TO_EXTRACT`,
-downstream `extract` refuses without an explicit `--override-primer-*` or a
-hand-edited report, rather than cutting where it cannot place the boundary.
+downstream `extract` refuses without an explicit `--override-primer-*`, rather
+than cutting where it cannot place the boundary.
 Refusal covers the cases `detect` recognises; the limits below are cases it
 does not.
 
@@ -132,10 +133,6 @@ less than half the yield of the best input (`trim_reports.json` holds every inpu
 primers fit that run's reads badly, for example because it carries a different
 construct or its reads are in the opposite orientation.
 
-> **Note:** Single-round deposits cap `status` at `MEDIUM` (cross-round
-> persistence is unavailable). Below 500 reads in the earliest round,
-> `detect` refuses outright.
-
 ## Known limits
 
 `detect` finds the boundary from how conserved each position is across the
@@ -143,33 +140,28 @@ reads of the earliest round. Sequence that is conserved in the random region
 itself can therefore be taken for constant, and the call then reaches into the
 random region: by 1 nt, or in the worst cases by almost all of it. `status`
 rates how well the reads support the inferred primers, not whether the boundary
-is right, so such a call can carry `status` `HIGH`. Seen in the semi-synthetic
-benchmark (`benchmarks/synthetic/`):
+is right, so such a call can carry `status` `HIGH`. The semi-synthetic
+benchmark shows two such cases (run counts in
+[`benchmarks/synthetic/DESIGN.md`](https://github.com/marcorotanegroni/selexprep/blob/main/benchmarks/synthetic/DESIGN.md)):
 
 - **One sequence dominating every round, the earliest included.** At 70% of
-  every round, 1 of 24 development runs and none of 30 test runs placed the
-  boundary inside the random region; at 80%, 17 of 24 and 19 of 30, all with
-  `status` `HIGH`, the calls reaching 1–5 nt into it and, in three runs, 37 of
-  its 40 nt. From 90% on, every run was refused. With a single sequence and no
-  outside information the boundary cannot be told from the reads at all; at
-  70–80% the other reads carry information the current method does not use.
+  every round the boundary was rarely misplaced. At 80% most calls reached 1–5
+  nt into the random region (a few almost all of it), all with `status` `HIGH`.
+  From 90% on, `detect` refused.
 - **Only a late round provided, with a motif next to the constant.** The motif
   enters the call (`status` `MEDIUM`, since one round caps it).
 
 A high extraction yield does not show that the boundary is right: a call a few
 bases into the random region still trims almost every read.
 
-Two remedies, each measured on the same simulated deposits:
+To avoid a wrong boundary:
 
-- **Provide an early round in which no sequence dominates.** With the dominant
-  sequence at 80% and 90% of the two later rounds, providing the donor's
-  earliest round gave a correct boundary in 30 of 30 runs; leaving it out, 9
-  correct, 4 refused and 17 wrong. An early round protects the call only if it
-  is diverse next to the constants: a motif conserved there is taken for
-  constant in the same way.
+- **Provide an early round in which no sequence dominates.** In the benchmark
+  this gave a correct boundary in every run; without it, most runs were wrong
+  or refused. It protects the call only if that round is diverse next to the
+  constants: a motif conserved there is taken for constant in the same way.
 - **Pass the published constants** with `--override-primer-5p` /
-  `--override-primer-3p`. On all 60 runs of the two conditions above (49 of
-  them wrong and 3 refused), this recovered the random region exactly as the
-  true constants do.
+  `--override-primer-3p`. In the benchmark this recovered the random region
+  exactly as the true constants do, in every run of both cases above.
 
 When the called constants matter, check them against the publication.

@@ -1,15 +1,46 @@
 # Your own reads
 
 `detect` infers the primers from the reads alone, so check what it called
-before you count anything. This page covers what to check and the situations
-that come up on real runs. The basic recipe for local FASTQ files is in the
-[README](https://github.com/marcorotanegroni/selexprep#i-only-have-my-own-local-fastqs).
+before you count anything. This page gives the commands for FASTQ files already
+on disk, what to check, and the situations that come up on real runs.
+
+## The basic recipe
+
+`run` is for accessions; for local files, drive the stages yourself. The round
+map is a tab-separated file with the header `file<TAB>round_number` and one
+line per FASTQ; files are matched by file name only, so names must be unique
+([details](cli.md#round-map)). Files that share a `round_number` are pooled
+into one `round_NN/`. Use your own file names and one line per round; the
+round number is your own label, and the earliest round is the one `detect`
+infers from. You can also write the file in a text editor, or save it from
+Excel as tab-delimited text.
+
+```bash
+printf 'file\tround_number\nround_00.fastq.gz\t0\nround_01.fastq.gz\t1\nround_02.fastq.gz\t2\n' > rounds.tsv
+
+selexprep detect round_00.fastq.gz round_01.fastq.gz round_02.fastq.gz \
+    --round-map rounds.tsv --outdir ./out
+
+# Stop and read what detect printed (see "Check what detect called" below).
+# If it does not match your design, give extract your own primers.
+
+selexprep extract round_00.fastq.gz round_01.fastq.gz round_02.fastq.gz \
+    --library-report ./out/library_report.json --round-map rounds.tsv --outdir ./out
+
+for f in ./out/round_[0-9]*/*extracted.fasta.gz; do
+    [ -e "$f" ] || continue
+    d=$(dirname "$f"); selexprep count "$f" --round "${d##*round_}" --outdir ./out
+done
+
+selexprep qc ./out/selexprep_manifest.json
+```
 
 ## Check what `detect` called
 
 `detect` prints the `status`, the `extraction_mode`, the called `primer_5p` and
-`primer_3p`, the most common random-region length (`n_length_mode`) and the
-orientation; all of them are also in `out/library_report.json`. They should
+`primer_3p`, the most common random-region length (printed as
+`random region`, `n_length_mode` in the report) and the orientation; all of
+them are also in `out/library_report.json`. They should
 match your library design. `primer_3p` is the 3' constant as it reads in the
 FASTQ, that is your reverse primer as ordered, reverse-complemented.
 
@@ -30,37 +61,46 @@ primer, or report a one-sided `extraction_mode` (`FIVE_PRIME_ONLY`,
 `THREE_PRIME_ONLY`), whose `partial_*_extracted.fasta.gz` output keeps the
 other constant and the adapter. `detect` warns when a called primer contains
 adapter sequence or when the mode is one-sided, but do not rely on the warning
-alone: an `n_length_mode` longer than your random region, or a `primer_3p` that
+alone: a random-region length longer than your design, or a `primer_3p` that
 is not your 3' constant, means you should give your own primers:
 
 ```bash
-# replace both sequences with your own 5' and 3' constants
+# your 5' constant as is; your 3' constant as it reads in the FASTQ
+# (the reverse primer as ordered, reverse-complemented)
 selexprep extract round_*.fastq.gz \
     --library-report ./out/library_report.json --round-map rounds.tsv \
     --override-primer-5p ATCCAGAGTGACGCAGCATTGC \
     --override-primer-3p TGGACACGGTGGCTTAGTCAA \
     --extraction-mode BOTH_PRIMERS_SINGLE_READ \
-    --outdir ./out
+    --rebuild --outdir ./out
 ```
 
-- Write both primers as they read in the FASTQ, left to right. The 3' primer is
-  what follows the random region in the read; a reverse primer as ordered is its
-  reverse complement. `extract` warns when a supplied primer is in under 5% of
-  the reads, and says so if its reverse complement is there instead.
+- `extract` warns when a supplied primer is in under 5% of the reads, and says
+  so if its reverse complement is there instead.
 - A primer override replaces a primer but keeps the report's `extraction_mode`.
   If `detect` reported a one-sided mode, `extract` would still trim one side
   only (it warns): `--extraction-mode BOTH_PRIMERS_SINGLE_READ` makes it trim
   both. The other values are `FIVE_PRIME_ONLY`, `THREE_PRIME_ONLY` and
   `PAIRED_END_SPLIT_PRIMERS`.
-- Without `--rebuild`, these outputs go to `./out/overridden/` and the first
-  extraction in `./out` is kept: count and QC them there, with
-  `selexprep count ./out/overridden/round_00/extracted.fasta.gz --round 0 --outdir ./out/overridden`
-  once per round, then `selexprep qc ./out/overridden/selexprep_manifest.json`.
-  With `--rebuild`, the extraction in `./out` is replaced, but the old
-  `round_NN/counts.parquet` and `qc/` are not: run `count` again for every
-  round, then `qc`. If `./out` holds no extraction yet, `--rebuild` replaces
-  nothing and writes straight to `./out`. To retry an override with other
-  primers, delete `./out/overridden` first.
+
+If you have not run `extract` yet, `--rebuild` just writes to `./out`, and the
+`count` loop and `qc` of [the basic recipe](#the-basic-recipe) work as
+written. Over an earlier extraction, `--rebuild` only overwrites files with the
+same names: delete any `round_NN/partial_*extracted*.fasta.gz` the first
+extraction left, then run the `count` loop and `qc` again (the old
+`counts.parquet` and `qc/` are not replaced either).
+
+To keep the first extraction, leave out `--rebuild`: the outputs then go to
+`./out/overridden/`. Count and QC them there, and delete `./out/overridden`
+before retrying with other primers:
+
+```bash
+for f in ./out/overridden/round_[0-9]*/*extracted.fasta.gz; do
+    [ -e "$f" ] || continue
+    d=$(dirname "$f"); selexprep count "$f" --round "${d##*round_}" --outdir ./out/overridden
+done
+selexprep qc ./out/overridden/selexprep_manifest.json
+```
 
 ## Reads in both orientations
 
@@ -71,7 +111,7 @@ keeps the reads in the forward orientation and drops the others:
 than 20% of a round's reads are reversed. When about 30% or more of the reads
 are reversed, `detect` can return `UNABLE_TO_INFER` even when the earliest
 round is given. To keep both orientations, trim with cutadapt directly and
-count the result:
+count the result, once per round:
 
 ```bash
 cutadapt --revcomp -g "ATCCAGAGTGACGCAGCATTGC...TGGACACGGTGGCTTAGTCAA" \
@@ -79,57 +119,10 @@ cutadapt --revcomp -g "ATCCAGAGTGACGCAGCATTGC...TGGACACGGTGGCTTAGTCAA" \
 selexprep count both_round_00.fastq.gz --from-pretrimmed-fastq --round 0 --outdir ./out_both
 ```
 
-## QC flags
-
-`qc/flags.yaml` lists what `qc` found suspicious:
-
-| Flag | Raised when |
-|---|---|
-| `low_total_reads` | a round has fewer than 10,000 reads |
-| `low_primer_match` | `match_rate_5p` or `match_rate_3p` (earliest round) is below 0.4 |
-| `adapter_contamination_high` | a known sequencing adapter is in more than 5% of the earliest round's raw reads. Expected when the reads run past the construct: a full-insert extraction (`extracted.fasta.gz`) drops everything after the 3' constant, so check `primer_3p` and `n_length_mode` rather than the extracted data |
-| `strand_mix` | more than 20% of a round's reads are in the reverse orientation |
-| `n_length_variation_across_rounds` | the rounds have more than two different most-common random-region lengths |
-| `unexpected_rarefied_diversity_increase` | diversity at equal depth goes up in a later round |
-| `extraction_mode_changed_across_rounds` | reserved: not raised yet (`qc` reads one manifest) |
-| `requires_read_merging_for_full_insert` | the primers are split between R1 and R2 |
-
-Each flag in `flags.yaml` has a `severity`: `warn` (look at the data) or
-`info` (expected in some designs).
-
-## Feeding downstream tools
-
-To follow sequences across rounds, use the enrichment script in the
-[README](https://github.com/marcorotanegroni/selexprep#after-counting). Most
-other tools take a plain table or FASTA. This writes one round's counts as a
-TSV (for a spreadsheet or R) and its 500 most abundant sequences as FASTA
-(after `run`, the files are under `out/<ACCESSION>/`):
-
-```python
-import pandas as pd
-
-counts = pd.read_parquet("out/round_02/counts.parquet").sort_values("rank")
-counts.to_csv("round_02_counts.tsv", sep="\t", index=False)
-with open("round_02_top500.fasta", "w") as fh:
-    for row in counts.head(500).itertuples():
-        fh.write(f">rank{row.rank}_reads{row.reads}\n{row.sequence}\n")
-```
-
-- **FASTAptameR**: decompress a round's reads
-  (`gunzip -c out/round_02/extracted.fasta.gz > round_02.fasta`) and load
-  `round_02.fasta` into FASTAptameR-Count.
-- **MEME** and other motif finders: the top-N FASTA above.
-- **RaptGen** reads only uncompressed `.fasta`, `.fa` or `.fastq` files, so
-  decompress first. The reads are already trimmed, so pass empty adapters
-  (`--fwd '' --rev ''`); left unset, RaptGen estimates adapters from the read
-  ends and can take random-region bases for an adapter. (This is from RaptGen's
-  source code; we have not run RaptGen on selexprep output.)
-- **AptaSUITE** trims raw reads itself: give it the raw FASTQs and `primer_5p`
-  / `primer_3p` from `library_report.json`. `primer_3p` is written as it reads
-  in the FASTQ; we have not checked which orientation AptaSUITE expects, so
-  check its documentation before you enter it.
-- **R**: read `counts.parquet` with `arrow::read_parquet()`. The
-  [API reference](api.md#countsparquet) describes its columns.
+`count` writes no manifest, so `qc` cannot run on these counts alone.
+`selexprep qc ./out/selexprep_manifest.json --counts-dir ./out_both --outdir ./out_both/qc`
+covers their counts-based flags and plots; read retention, primer match and
+`strand_mix` still describe the forward-only extraction in `./out`.
 
 ## Paired-end reads
 
@@ -146,10 +139,7 @@ What `extract` does with the two mates depends on where the constants are:
   `partial_3p_extracted_R2…`). These are half-inserts: stitching the sides
   into one full-length insert is **read merging, not yet implemented**. `run`
   therefore skips `count`/`qc` for split-primer rounds. By hand, `count` warns
-  on these files but still counts them, so do not pass them to it. In this
-  mode `primer_3p` is still given in the forward orientation, as it reads
-  after the random region; in the R2 FASTQ it appears reverse-complemented at
-  the start of the read.
+  on these files but still counts them, so do not pass them to it.
 
 To get full inserts now, merge each pair yourself before selexprep. This needs
 R1 and R2 to overlap: twice the read length must exceed 5' constant + random
@@ -167,17 +157,9 @@ qualities).
 
 ## A single round
 
-With one round, **the status is capped at `MEDIUM`** (the numeric
-`confidence` is not lowered), because cross-round persistence (the strongest
-SELEX-specific primer signal) needs ≥2 rounds. `detect` warns and falls back to
-within-round signals (primer match rate, flank position, low-entropy region,
-adapter blacklist). Verify the inferred primers before trusting extraction —
-or, if you designed the library and know the primers, pass them with
-`--override-primer-5p/3p` and extraction uses yours. The status stays
-`MEDIUM`. An override does not change `library_report.json`; the copy of the
-report in `selexprep_manifest.json` keeps its status, except that
-`UNABLE_TO_INFER` becomes `MEDIUM`. Your primers are recorded under
-`parameters` in the manifest.
+With one round, **the status is capped at `MEDIUM`**, because the cross-round
+signals need two or more rounds. Check the called primers against your design,
+or pass yours with `--override-primer-5p/3p`. The status stays `MEDIUM`.
 
 ## When `detect` returns `UNABLE_TO_INFER`
 
@@ -188,7 +170,8 @@ round. Otherwise supply your constants explicitly, from your design or the
 publication (`selexprep catalog show ACC` prints `paper_doi` when known):
 
 ```bash
-# replace both sequences with your own 5' and 3' constants
+# your 5' constant as is; your 3' constant as it reads in the FASTQ
+# (the reverse primer as ordered, reverse-complemented)
 selexprep extract round_*.fastq.gz \
     --library-report ./out/library_report.json --round-map rounds.tsv \
     --override-primer-5p GGTAATACGACTCACTATAGGG \
@@ -196,12 +179,59 @@ selexprep extract round_*.fastq.gz \
     --rebuild --outdir ./out
 ```
 
-With `--rebuild` the outputs go to `./out`; without it, to `./out/overridden/`,
-so an earlier extraction is kept. If `./out` already holds an extraction,
-`--rebuild` also writes `extract_diff.tsv` comparing it with the new one, round
-by round. Then run `count` for every round and `qc` on the new extraction:
-`--rebuild` does not replace counts or QC from an earlier extraction. You can
-also edit `library_report.json` by hand and re-run without overrides.
+If `./out` already held an extraction, this also writes `extract_diff.tsv`,
+which compares it with the new one round by round. Then run `count` for every
+round, then `qc` ([what `--rebuild` replaces](#reads-longer-than-the-construct)).
 
 For an accession that `run` left at `EXTRACT_REFUSED`, see
 [Continuing an accession by hand](batch.md#continuing-an-accession-by-hand).
+
+## QC flags
+
+`qc/flags.yaml` lists what `qc` found suspicious:
+
+| Flag | Raised when |
+|---|---|
+| `low_total_reads` | a round has fewer than 10,000 reads |
+| `low_primer_match` | `match_rate_5p` or `match_rate_3p` (earliest round) is below 0.4 |
+| `adapter_contamination_high` | a known sequencing adapter is in more than 5% of the earliest round's raw reads. Expected when the reads run past the construct; a full-insert `extracted.fasta.gz` is unaffected. Check `primer_3p` and `n_length_mode` ([Reads longer than the construct](#reads-longer-than-the-construct)) |
+| `strand_mix` | more than 20% of a round's reads are in the reverse orientation |
+| `n_length_variation_across_rounds` | the rounds have more than two different most-common random-region lengths |
+| `unexpected_rarefied_diversity_increase` | diversity at equal depth goes up in a later round |
+| `requires_read_merging_for_full_insert` | the primers are split between R1 and R2 |
+
+Each flag in `flags.yaml` has a `severity`: `warn` (look at the data) or
+`info` (expected in some designs).
+
+## Feeding downstream tools
+
+To follow sequences across rounds, use the enrichment script in the
+[README](https://github.com/marcorotanegroni/selexprep#after-counting). Most
+other tools take a plain table or FASTA. This writes one round's counts as a
+TSV (for a spreadsheet or R) and its 500 most abundant sequences as FASTA.
+After `run`, the files are under `out/<ACCESSION>/`; after an override without
+`--rebuild`, under `out/overridden/`.
+
+```python
+import pandas as pd
+
+counts = pd.read_parquet("out/round_02/counts.parquet").sort_values("rank")
+counts.to_csv("round_02_counts.tsv", sep="\t", index=False)
+with open("round_02_top500.fasta", "w") as fh:
+    for row in counts.head(500).itertuples():
+        fh.write(f">rank{row.rank}_reads{row.reads}\n{row.sequence}\n")
+```
+
+- **FASTAptameR**: decompress a round's reads
+  (`gunzip -c out/round_02/extracted.fasta.gz > round_02.fasta`) and load
+  `round_02.fasta` into FASTAptameR-Count.
+- **MEME** and other motif finders: the top-N FASTA above.
+- **RaptGen**: decompress first (it reads only `.fasta`, `.fa` or `.fastq`) and
+  pass empty adapters (`--fwd '' --rev ''`); left unset, it can take
+  random-region bases for an adapter (from RaptGen's source; not tested on
+  selexprep output).
+- **AptaSUITE** trims raw reads itself: give it the raw FASTQs and `primer_5p`
+  / `primer_3p` from `library_report.json`; check its documentation for the
+  orientation it expects for `primer_3p`.
+- **R**: read `counts.parquet` with `arrow::read_parquet()`. The
+  [API reference](api.md#countsparquet) describes its columns.

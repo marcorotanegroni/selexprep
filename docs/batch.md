@@ -1,9 +1,10 @@
 # Batches and workflow managers
 
-`selexprep run` processes many accessions in one pass — emitting per-dataset
-outputs plus a corpus-level summary — and is resumable.
+`selexprep run` processes many public accessions in one pass, writes
+per-dataset outputs plus a corpus-level summary, and can resume.
 
-For local datasets or a workflow manager, see
+For FASTQ files already on disk, follow
+[the basic recipe](own-reads.md#the-basic-recipe); under a workflow manager, see
 [Using selexprep in Snakemake or Nextflow](#using-selexprep-in-snakemake-or-nextflow).
 
 ## Input: an accessions TSV
@@ -29,24 +30,18 @@ run restarts where it left off.
 
 ## Outputs
 
-- `out/<accession>/` — per-dataset `library_report.json`, extracted FASTA(s),
+- `out/<accession>/` — per-dataset `library_report.json`
+  ([fields](library-report.md)), extracted FASTA(s),
   per-round counts, `selexprep_manifest.json`, and a `qc/` folder.
 - `out/run_summary.tsv` — one row per accession
   ([columns and statuses](#run_summarytsv)).
 
 The flags in `qc/flags.yaml` are explained in [QC flags](own-reads.md#qc-flags).
 
-Each dataset carries its own `LibraryReport`, so a `HIGH` dataset and an
-`UNABLE_TO_INFER` one can sit side by side in the same batch — the latter is
-flagged, never silently miscalled. See the
-[LibraryReport reference](library-report.md) for the fields.
-
-`run` exits 0 once `run_summary.tsv` is written, even when some accessions
-failed; with `--stop-on-error` it stops at the first failure and exits 1. See
-[exit codes](cli.md#exit-codes-and-output-streams).
-
-While it works, `run` prints one progress line per accession and stage on
-stderr; the summary goes to stdout at the end.
+`run` prints a progress line per accession and stage on stderr. It exits 0
+once `run_summary.tsv` is written, even when some accessions failed; with
+`--stop-on-error` it stops at the first failure and exits 1
+([exit codes and output streams](cli.md#exit-codes-and-output-streams)).
 
 ### `run_summary.tsv`
 
@@ -71,7 +66,8 @@ names are in `out/<accession>/qc/flags.yaml`) and `notes`.
 ## Continuing an accession by hand
 
 `run` takes no primer or round options, so two statuses in `run_summary.tsv`
-need a step by hand:
+need a step by hand. `run_summary.tsv` still shows `FETCH_REFUSED` or
+`EXTRACT_REFUSED` afterwards: the steps below do not update it.
 
 - `FETCH_REFUSED`: the ENA metadata gives no round number. Follow
   [When fetch refuses](cli.md#when-fetch-refuses-no-round-number-in-the-metadata)
@@ -97,7 +93,9 @@ need a step by hand:
 - `detect` and `extract` work on a whole dataset: give them every round in one
   call, and each dataset its own `--outdir`. `extract` writes the per-round
   FASTAs, `selexprep_manifest.json`, `trim_reports.json` and, for some
-  libraries, `strand_report.tsv` and `reoriented/`.
+  libraries, `strand_report.tsv` and `reoriented/`. The order of `--paired-r2`
+  files and the memory use of `detect` are under `detect` in the
+  [CLI reference](cli.md).
 - In a rule, always pass `--rebuild` to `extract`. Without an override it
   overwrites the earlier outputs in place and writes no `extract_diff.tsv`, so
   a re-run never stops on leftovers. Without it, `extract` exits 2 when a
@@ -115,9 +113,6 @@ need a step by hand:
   `--extraction-mode MODE --rebuild` gives fixed names only if every dataset
   has that layout: on another layout `extract` keeps few reads and still exits
   0 (it warns; compare `n_out` with `n_in` in `trim_reports.json`).
-- Give `--paired-r2` once per R2 file, in the same order as the R1 files.
-- `detect` reads every round into memory before it subsamples, so
-  `--max-reads-per-round` shortens its run time, not its peak memory.
 - `run` rewrites `OUT/run_summary.tsv` on every call with only that call's
   accessions: do not point parallel `run` jobs at one `--outdir`. Give each job
   its own accessions TSV and `--outdir`, and concatenate the summaries.

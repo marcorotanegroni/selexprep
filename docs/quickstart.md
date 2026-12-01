@@ -15,10 +15,9 @@ python3 -m pip install selexprep     # pulls in cutadapt
 selexprep --version
 ```
 
-Or with Bioconda: `mamba install -c conda-forge -c bioconda selexprep`. A
-BioContainers image, `quay.io/biocontainers/selexprep`, is also available. The
-README's Install section covers the other routes. Working from a clone?
-`uv sync --extra dev` from the repo root.
+Or with Bioconda: `mamba install -c conda-forge -c bioconda selexprep`. Other
+routes (BioContainers image, development install) are in the README's
+[Install](https://github.com/marcorotanegroni/selexprep#install) section.
 
 ## Preview, then run
 
@@ -61,7 +60,7 @@ writes everything under `out/<accession>/`:
 
 `run` works on accessions only. For FASTQ files already on disk, run `detect`,
 `extract`, `count` and `qc` yourself: see
-[I only have my own local FASTQs](https://github.com/marcorotanegroni/selexprep#i-only-have-my-own-local-fastqs);
+[the basic recipe](own-reads.md#the-basic-recipe);
 [`01_offline_toy_pipeline.ipynb`](https://github.com/marcorotanegroni/selexprep/blob/main/examples/01_offline_toy_pipeline.ipynb)
 runs the same commands on synthetic data. Every flag is in the
 [CLI reference](cli.md), the round map in its [format](cli.md#round-map).
@@ -70,6 +69,7 @@ runs the same commands on synthetic data. Every flag is in the
 
 If `detect` returns `status: UNABLE_TO_INFER`, `extract` refuses rather than
 guessing — supply `--override-primer-5p` / `--override-primer-3p` to proceed
-([details](own-reads.md#when-detect-returns-unable_to_infer)). For your own
-reads, [Your own reads](own-reads.md) says what to check after `detect`.
-See [Limitations](limitations.md) for what `selexprep` does and does not do.
+([details](own-reads.md#when-detect-returns-unable_to_infer)). With `run`, the
+accession is marked `EXTRACT_REFUSED` in
+[`run_summary.tsv`](batch.md#run_summarytsv). See [Limitations](limitations.md)
+for what `selexprep` does and does not do.
