@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -379,7 +380,9 @@ def test_run_says_when_given_a_round_map(tmp_path: Path) -> None:
 @pytest.mark.parametrize("command", ["fetch", "run"])
 def test_backend_help_lists_every_backend(command: str) -> None:
     result = CliRunner().invoke(app, [command, "--help"], terminal_width=200)
-    text = " ".join(result.output.replace("│", " ").split())
+    # On GitHub Actions typer forces a Rich terminal, so the help carries ANSI codes.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    text = " ".join(plain.replace("│", " ").split())
     assert "Download backend: ena (default), auto, kingfisher or sra." in text
 
 
