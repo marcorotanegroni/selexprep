@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -35,7 +36,7 @@ from selexprep.fetch.inspect import (
     query_ena_sample_attributes,
     split_semicolon_list,
 )
-from selexprep.fetch.metadata import RoundRecord, parse_round
+from selexprep.fetch.metadata import _ROUND_PATTERNS, RoundRecord, parse_round
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +148,50 @@ class FetchPlan:
             for rn, runs in sorted(by_round.items())
             if len({r.sample_accession or r.srr for r in runs}) > 1
         }
+
+    @property
+    def rounds_with_several_library_names(self) -> dict[int, dict[str, list[str]]]:
+        """Assigned rounds whose runs carry different library names.
+
+        Maps each such round to ``{library_name: [srr, ...]}``. Names are
+        compared without the round token and without Illumina's ``_S<n>`` /
+        ``_L<nnn>`` suffixes, so ``hela_round7`` and ``aptasim_round7`` differ
+        while ``R04_S3`` and ``R04_S12`` do not. Runs without a library name are
+        left out. The comparison is per round: names that differ between rounds
+        are expected. Not written to ``fetch_metadata.json``; fetch only warns.
+        """
+        by_round: dict[int, dict[str, list[FetchRun]]] = {}
+        for run in self.runs:
+            rn = run.round_record.round_number
+            if rn is None or run.round_record.is_unassigned or not run.library_name.strip():
+                continue
+            family = _library_family(run.library_name, rn)
+            by_round.setdefault(rn, {}).setdefault(family, []).append(run)
+        out: dict[int, dict[str, list[str]]] = {}
+        for rn, families in sorted(by_round.items()):
+            if len(families) < 2:
+                continue
+            names: dict[str, list[str]] = {}
+            for runs in families.values():
+                for run in runs:
+                    names.setdefault(run.library_name, []).append(run.srr)
+            out[rn] = dict(sorted(names.items()))
+        return out
+
+
+_ILLUMINA_SUFFIX = re.compile(r"_(?:S\d+|L\d{3})(?=[_.\-]|$)")
+
+
+def _library_family(library_name: str, round_number: int) -> str:
+    """``library_name`` without Illumina sample/lane suffixes and the round token."""
+    name = _ILLUMINA_SUFFIX.sub("", library_name.strip())
+    for _, pattern in _ROUND_PATTERNS:
+
+        def drop(match: re.Match[str]) -> str:
+            return "#" if int(match.group(1)) == round_number else match.group(0)
+
+        name = pattern.sub(drop, name)
+    return name.lower()
 
 
 # ---------------------------------------------------------------------------

@@ -52,10 +52,12 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from selexprep.fetch.download import DownloadBackend, download_srr, validate_fastq_gz
+from selexprep.fetch.inspect import format_size
 from selexprep.fetch.plan import (
     FetchPlan,
     FetchRun,
@@ -86,6 +88,8 @@ class FetchResult:
     failed_srrs: list[str] = field(default_factory=list)
     manual_review_srrs: list[str] = field(default_factory=list)
     refused_reason: str | None = None
+    # Runs whose FASTQs were already on disk and valid (a subset of skipped_srrs).
+    present_srrs: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +105,7 @@ def run_fetch(
     allow_manual_review: bool = False,
     dry_run: bool = False,
     timeout_s: int = 30,
+    progress: Callable[[str], None] | None = None,
 ) -> FetchResult:
     """Build a plan + download per-run FASTQs + emit round map.
 
@@ -108,6 +113,10 @@ def run_fetch(
     . Library-
      level ``download_srr`` keeps its ``auto`` default for Python API
      callers who want the convenience chain.
+
+    ``progress``, when given, receives one line per run before its download
+    (``fetch 3/11 SRR... (31.4 MB)``); the CLI prints these to stderr.
+    Nothing is passed in a dry run.
     """
     from selexprep.catalog.filter import is_discovery_only
 
@@ -118,9 +127,9 @@ def run_fetch(
             "Only INSDC accessions (PRJNA/PRJDB/PRJEB/SRP/ERP/DRP) are retrievable."
         )
 
-    outdir.mkdir(parents=True, exist_ok=True)
-
     plan = build_fetch_plan(accession, timeout_s=timeout_s)
+    # Created once ENA has answered, so an unreachable ENA leaves no directory.
+    outdir.mkdir(parents=True, exist_ok=True)
 
     # Refusal: no run produced a HIGH/MEDIUM round assignment at all.
     # gated by ``not allow_manual_review`` (consistent with the
@@ -200,12 +209,35 @@ def run_fetch(
             "; ".join(f"round {rn}: {', '.join(srrs)}" for rn, srrs in shared.items()),
         )
 
+    # Same round label on libraries with different names (PRJNA321551 deposits
+    # real cell-SELEX and simulated reads as hela_roundN and aptasim_roundN in
+    # one BioSample, so the check above stays silent). Compared per round, so
+    # names that change from round to round (R04_S3, R05_S4) do not count.
+    named = plan.rounds_with_several_library_names
+    if named:
+        logger.warning(
+            "run_fetch[%s]: %d round(s) pool runs with different library names; "
+            "count merges every run of a round into one pool. If these are different "
+            "libraries, selections or simulated reads, run detect/extract with a "
+            "--round-map listing only the FASTQs of one library.\n%s",
+            accession,
+            len(named),
+            "\n".join(
+                f"  round {rn}: "
+                + "; ".join(f"{name} ({', '.join(srrs)})" for name, srrs in names.items())
+                for rn, names in named.items()
+            ),
+        )
+
     # Download per run.
     downloaded: list[str] = []
     skipped: list[str] = []
     failed: list[str] = []
     manual_review_srrs: list[str] = []
+    present: list[str] = []
 
+    to_fetch = [r for r in plan.runs if allow_manual_review or not r.round_record.is_unassigned]
+    position = {run.srr: i for i, run in enumerate(to_fetch, start=1)}
     for run in plan.runs:
         if run.round_record.is_unassigned and not allow_manual_review:
             # skip unassigned runs unless the user opted in
@@ -215,7 +247,6 @@ def run_fetch(
             skipped.append(run.srr)
             continue
         target_dir = _target_dir_for_run(outdir, run)
-        target_dir.mkdir(parents=True, exist_ok=True)
         if run.round_record.is_unassigned:
             manual_review_srrs.append(run.srr)
 
@@ -229,6 +260,9 @@ def run_fetch(
         if expected_files and all(validate_fastq_gz(p) for p in expected_files):
             logger.info("run_fetch[%s/%s]: FASTQs already present — skipping", accession, run.srr)
             skipped.append(run.srr)
+            present.append(run.srr)
+            if progress is not None and not dry_run:
+                progress(f"fetch {position[run.srr]}/{len(to_fetch)} {run.srr} already present")
             continue
 
         if dry_run:
@@ -238,6 +272,13 @@ def run_fetch(
             skipped.append(run.srr)
             continue
 
+        # Made only for a real download, so a dry run leaves no empty round_NN/.
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if progress is not None:
+            progress(
+                f"fetch {position[run.srr]}/{len(to_fetch)} {run.srr} "
+                f"({format_size(sum(run.fastq_bytes))})"
+            )
         ok = download_srr(run.srr, output_dir=target_dir, backend=backend)
         if ok:
             downloaded.append(run.srr)
@@ -268,6 +309,7 @@ def run_fetch(
         skipped_srrs=skipped,
         failed_srrs=failed,
         manual_review_srrs=manual_review_srrs,
+        present_srrs=present,
     )
 
 

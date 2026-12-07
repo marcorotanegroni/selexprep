@@ -10,10 +10,10 @@ Three things live here and only here:
 1. **Literal aliases** for the five categorical fields. Importing these
    aliases (rather than re-typing each ``Literal[...]``) keeps the schema
    and the classifier in sync.
-2. **``LibraryReport``** — the pydantic v2 ``BaseModel``. Fields are
-   verbatim from the design.
-3. **``_classify``** — the pure-function decision table from the design,
-   plus the status-cap rule (no round map ⇒
+2. **``LibraryReport``** — the pydantic v2 ``BaseModel``, the schema of
+   ``library_report.json``.
+3. **``_classify``** — the pure-function decision table, plus the
+   status-cap rule (no round map ⇒
    status ≤ MEDIUM). Takes thresholds as kwargs so the algorithm module
    (``library/detect.py``) holds the single source of truth for
    calibration constants and tests can drive the table directly.
@@ -70,8 +70,8 @@ available."""
 class LibraryReport(BaseModel):
     """Inferred primer + library-structure report for one SELEX dataset.
 
-    Locked schema. Field order and types match the plan exactly; changes
-    here are a schema-version bump (out of scope for v0.1).
+    Schema of ``library_report.json``, stable within 0.x (see STABILITY.md).
+    Field order and types are fixed; changing them is a schema-version bump.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

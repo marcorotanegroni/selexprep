@@ -41,6 +41,8 @@ from __future__ import annotations
 import gzip
 import logging
 import re
+import shlex
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -58,6 +60,7 @@ from selexprep.fetch import (
     run_fetch,
 )
 from selexprep.fetch.download import DownloadBackend
+from selexprep.fetch.inspect import describe_ena_error
 from selexprep.library import (
     compute_library_report,
     read_library_report_json,
@@ -130,6 +133,7 @@ def run_batch(
     backend: DownloadBackend = "ena",
     allow_manual_review: bool = False,
     timeout_s: int = 30,
+    progress: Callable[[str], None] | None = None,
 ) -> RunReport:
     """Run the full pipeline for every accession in ``accessions_tsv``.
 
@@ -146,6 +150,9 @@ def run_batch(
             NONE-confidence runs go to ``round_unknown/`` and
             ``manual_review.tsv``, not ``rounds.tsv``.
         timeout_s: HTTP timeout for the ENA metadata call.
+        progress: when given, receives one line per accession and stage,
+            ``[ACC] detect``, and one per run downloaded, ``[ACC] fetch 3/11
+            SRR... (31.4 MB)``; the CLI prints these to stderr.
 
     Returns:
         :class:`RunReport` with per-accession :class:`RunRowReport`
@@ -155,8 +162,10 @@ def run_batch(
     outdir.mkdir(parents=True, exist_ok=True)
     rows: list[RunRowReport] = []
 
-    for accession in accessions:
+    for i, accession in enumerate(accessions, start=1):
         logger.info("run_batch[%s]: starting", accession)
+        say = _progress_for(accession, progress)
+        say(f"accession {i}/{len(accessions)}")
         acc_dir = outdir / accession
         acc_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -167,6 +176,7 @@ def run_batch(
                 backend=backend,
                 allow_manual_review=allow_manual_review,
                 timeout_s=timeout_s,
+                say=say,
             )
         except Exception as e:
             # this is the outer safety net for exceptions
@@ -185,6 +195,7 @@ def run_batch(
             )
 
         rows.append(row)
+        say(row.status)
         if stop_on_error and row.status not in ("OK", "SKIPPED_READ_MERGING_RECOMMENDED"):
             logger.error("run_batch: --stop-on-error tripped on %s (%s)", accession, row.status)
             break
@@ -204,12 +215,27 @@ def run_batch(
 # ---------------------------------------------------------------------------
 
 
+def _progress_for(accession: str, progress: Callable[[str], None] | None) -> Callable[[str], None]:
+    """A callable that sends ``[ACC] <line>`` to ``progress``, or does nothing."""
+    if progress is None:
+        return lambda line: None
+    sink = progress
+    return lambda line: sink(f"[{accession}] {line}")
+
+
 def _load_accessions(tsv_path: Path) -> list[str]:
     df = pd.read_csv(tsv_path, sep="\t", dtype=str, keep_default_na=False)
     if "accession" not in df.columns:
-        raise ValueError(
+        message = (
             f"accessions TSV {tsv_path} must have an 'accession' column; found {list(df.columns)}"
         )
+        if {"file", "round_number"} <= set(df.columns):
+            message += (
+                ". This looks like a round map for local FASTQs; `run` takes accessions "
+                "only. For files on disk use detect, extract, count and qc "
+                "(README: I only have my own local FASTQs)."
+            )
+        raise ValueError(message)
     accs = [a.strip() for a in df["accession"].tolist() if a.strip()]
     dups = sorted({a for a in accs if accs.count(a) > 1})
     if dups:
@@ -230,6 +256,7 @@ def _process_one_accession(
     backend: DownloadBackend,
     allow_manual_review: bool,
     timeout_s: int,
+    say: Callable[[str], None] = lambda line: None,
 ) -> RunRowReport:
     """Run fetch → detect → extract → count → qc for one accession."""
 
@@ -240,6 +267,7 @@ def _process_one_accession(
 
     if resume and _fetch_inventory_complete(acc_dir):
         logger.info("run_batch[%s]: fetch resume oracle passed", accession)
+        say("fetch: all FASTQs present, skipped (--resume)")
         try:
             plan = read_fetch_metadata_json(fetch_metadata_path)
         except (ValueError, KeyError, OSError) as e:
@@ -254,6 +282,7 @@ def _process_one_accession(
         # HTTPError / RequestException / ValueError from
         # build_fetch_plan or download_srr must be classified as FETCH_FAILED,
         # not bubble up to the outer except (which would mislabel them).
+        say("fetch")
         try:
             fetch_result = run_fetch(
                 accession,
@@ -261,14 +290,22 @@ def _process_one_accession(
                 backend=backend,
                 allow_manual_review=allow_manual_review,
                 timeout_s=timeout_s,
+                progress=say,
             )
-        except (requests.HTTPError, requests.RequestException, ValueError) as e:
-            logger.exception("run_batch[%s]: fetch stage raised", accession)
+        except (requests.RequestException, ValueError) as e:
+            # One line, not a traceback: these are network, archive or
+            # accession problems, and the row below records them.
+            message = (
+                describe_ena_error(e, accession)[0]
+                if isinstance(e, requests.RequestException)
+                else str(e)
+            )
+            logger.warning("run_batch[%s]: fetch failed: %s", accession, message)
             return RunRowReport(
                 accession=accession,
                 status="FETCH_FAILED",
                 last_stage_completed="fetch",
-                notes=f"{type(e).__name__}: {e}",
+                notes=f"{type(e).__name__}: {message}",
             )
         if fetch_result.refused_reason is not None:
             return RunRowReport(
@@ -294,15 +331,17 @@ def _process_one_accession(
             accession=accession,
             status="FETCH_FAILED",
             last_stage_completed="fetch",
-            notes="No R1 FASTQs discovered after fetch (round_*/)",
+            notes=_no_round_fastq_note(acc_dir),
         )
 
     # ---------------------------------------------------------- detect stage
     library_report_path = acc_dir / "library_report.json"
     if resume and library_report_path.exists():
         logger.info("run_batch[%s]: detect resume oracle passed", accession)
+        say("detect: library_report.json present, skipped (--resume)")
         lr = read_library_report_json(library_report_path)
     else:
+        say("detect")
         try:
             sequences_by_round = _read_sequences_by_round(r1_by_round)
             paired_mate_streams: dict[int, list[str]] | None = None
@@ -329,7 +368,9 @@ def _process_one_accession(
     manifest_path = acc_dir / "selexprep_manifest.json"
     if resume and manifest_path.exists():
         logger.info("run_batch[%s]: extract resume oracle passed", accession)
+        say("extract: selexprep_manifest.json present, skipped (--resume)")
     else:
+        say("extract")
         round_map = (
             _build_round_map(rounds_tsv_path)
             if rounds_tsv_path.exists()
@@ -348,6 +389,33 @@ def _process_one_accession(
                 runs=[run.srr for run in plan.runs],
                 parameters={"backend": backend, "resume": str(resume).lower()},
             )
+        except FileExistsError:
+            # run_extract's no-clobber guard: an earlier run left an extraction
+            # here. run has no --rebuild, so say what run itself can do.
+            if resume:
+                # --resume re-extracts only when the manifest is missing, so an
+                # earlier extraction stopped partway.
+                message = (
+                    f"{acc_dir} holds an unfinished extraction (no selexprep_manifest.json) "
+                    "and run does not overwrite it. Delete its round_NN/*extracted*.fasta.gz "
+                    "and trim_reports.json, then run --resume again, or choose a new --outdir."
+                )
+            else:
+                message = (
+                    f"{acc_dir} already holds an extraction and run does not overwrite it. "
+                    "Add --resume to continue the earlier run, or choose a new --outdir."
+                )
+            logger.warning("run_batch[%s]: extract failed: %s", accession, message)
+            return RunRowReport(
+                accession=accession,
+                status="EXTRACT_FAILED",
+                last_stage_completed="detect",
+                notes=f"FileExistsError: {message}",
+                extraction_mode=lr.extraction_mode,
+                required_action=lr.required_action,
+                confidence=lr.confidence,
+                library_report_status=lr.status,
+            )
         except Exception as e:
             logger.exception("run_batch[%s]: extract failed", accession)
             return RunRowReport(
@@ -365,7 +433,9 @@ def _process_one_accession(
                 accession=accession,
                 status="EXTRACT_REFUSED",
                 last_stage_completed="detect",
-                notes=extract_result.skipped_reason,
+                notes=extract_result.skipped_reason
+                + " "
+                + _extract_command_note(acc_dir, r1_by_round, r2_by_round if is_paired else None),
                 extraction_mode=lr.extraction_mode,
                 required_action=lr.required_action,
                 confidence=lr.confidence,
@@ -381,7 +451,8 @@ def _process_one_accession(
             notes=(
                 "PAIRED_END_SPLIT_PRIMERS: count + qc skipped. R1 and R2 "
                 "cover different parts of the insert; joining by read ID "
-                "alone is biologically wrong without merging (v0.2)."
+                "alone is wrong: merge overlapping pairs first and run the "
+                "merged reads as single-end."
             ),
             extraction_mode=lr.extraction_mode,
             required_action=lr.required_action,
@@ -390,6 +461,7 @@ def _process_one_accession(
         )
 
     # ----------------------------------------------------------- count stage
+    say("count")
     try:
         _run_count_stage(acc_dir, lr, resume=resume)
     except Exception as e:
@@ -409,8 +481,10 @@ def _process_one_accession(
     qc_flags_path = acc_dir / "qc" / "flags.yaml"
     if resume and qc_flags_path.exists():
         logger.info("run_batch[%s]: qc resume oracle passed", accession)
+        say("qc: qc/flags.yaml present, skipped (--resume)")
         flags_raised = _count_yaml_flags(qc_flags_path)
     else:
+        say("qc")
         try:
             qc_result = run_qc(manifest_path)
             flags_raised = qc_result.n_flags_raised
@@ -442,6 +516,53 @@ def _process_one_accession(
 # ---------------------------------------------------------------------------
 # Stage helpers
 # ---------------------------------------------------------------------------
+
+
+def _no_round_fastq_note(acc_dir: Path) -> str:
+    """Why no round_NN/ FASTQ is there, and what to do with round_unknown/."""
+    unknown = sorted((acc_dir / "round_unknown").glob("*.fastq.gz"))
+    if not unknown:
+        return "No R1 FASTQs discovered after fetch (round_*/)"
+    n_runs = len(
+        {m.group("srr") if (m := _R1_R2_PATTERN.match(p.name)) else p.name for p in unknown}
+    )
+    return (
+        f"No run has a round number. Downloaded {n_runs} run(s) to "
+        f"{acc_dir / 'round_unknown'}/ for manual review. Copy the file column of "
+        f"{acc_dir / 'manual_review.tsv'} into a round map (tab-separated, columns "
+        "file and round_number), fill in the rounds, then run detect, extract, count "
+        "and qc on those FASTQs."
+    )
+
+
+def _extract_command_note(
+    acc_dir: Path,
+    r1_by_round: dict[int, list[Path]],
+    r2_by_round: dict[int, list[Path]] | None,
+) -> str:
+    """The ``extract`` command to run by hand with your primers, on this accession's paths."""
+    d = shlex.quote(str(acc_dir))
+    r1_paths = sorted(p for paths in r1_by_round.values() for p in paths)
+    if not r2_by_round:
+        parts = [f"selexprep extract {d}/round_[0-9]*/*.fastq.gz"]
+    elif all(p.name.endswith("_1.fastq.gz") for p in r1_paths):
+        parts = [f"selexprep extract {d}/round_[0-9]*/*_1.fastq.gz"]
+    else:
+        parts = ["selexprep extract", *(shlex.quote(str(p)) for p in r1_paths)]
+    for path in sorted(p for paths in (r2_by_round or {}).values() for p in paths):
+        parts.append(f"--paired-r2 {shlex.quote(str(path))}")
+    parts += [
+        f"--library-report {d}/library_report.json",
+        f"--round-map {d}/rounds.tsv",
+        "--override-primer-5p SEQ --override-primer-3p SEQ --rebuild",
+        f"--outdir {d}",
+    ]
+    return (
+        "To extract with your own primers, run: "
+        + " ".join(parts)
+        + "; then count each round and run qc (not run --resume, which keeps the "
+        "unchanged library_report.json)."
+    )
 
 
 def _fetch_inventory_complete(acc_dir: Path) -> bool:

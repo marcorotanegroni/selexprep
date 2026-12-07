@@ -1323,14 +1323,14 @@ def compute_library_report(
         # and common workflow (HT-SELEX is costly; many depositors
         # sequence only the final enriched pool). It is NOT refused — but
         # the strongest SELEX-specific signal (cross-round persistence) is
-        # unavailable, so confidence is capped at MEDIUM (see
+        # unavailable, so status is capped at MEDIUM (see
         # report._assign_status) and inference leans on within-round
         # signals only. Surface this explicitly so the MEDIUM ceiling is
         # understood rather than mistaken for a calibration wobble.
         logger.warning(
             "single round provided (%d round): cross-round persistence "
             "unavailable (the strongest SELEX-specific primer signal); "
-            "confidence is capped at MEDIUM and inference relies on "
+            "status is capped at MEDIUM and inference relies on "
             "within-round signals only (primer match rate, flank "
             "position, low-entropy region, adapter blacklist). Verify the "
             "inferred primers before trusting extraction, or pass "

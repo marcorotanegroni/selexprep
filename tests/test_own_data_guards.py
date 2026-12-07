@@ -187,6 +187,14 @@ def test_known_adapter_within_finds_the_adapter_anywhere() -> None:
     assert known_adapter_within(None) is None
 
 
+def test_known_adapter_within_finds_a_call_that_starts_inside_the_adapter() -> None:
+    """150-nt reads of an 83-nt construct: the 3' call began 4 nt into TruSeq."""
+    call = TRUSEQ_TAIL[4:22]  # CGGAAGAGCACACGTCTG, no 13-nt prefix probe in it
+    assert KNOWN_ADAPTERS["TRUSEQ_R1"] not in call
+    assert known_adapter_within(call) == "TRUSEQ_R1"
+    assert known_adapter_within(reverse_complement(call)) == "TRUSEQ_R1"
+
+
 def test_detect_warns_when_the_inferred_primer_contains_an_adapter(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

@@ -393,8 +393,9 @@ def check_requires_read_merging_for_full_insert(lr: LibraryReport) -> Flag | Non
             "extraction_mode": lr.extraction_mode,
             "required_action": lr.required_action,
             "note": (
-                "Paired-end split-primer libraries need merging (v0.2) "
-                "to recover the full insert; v0.1 emits R1/R2 partials only."
+                "R1 and R2 each hold part of the insert and selexprep does not merge "
+                "them: merge overlapping pairs first (for example vsearch "
+                "--fastq_mergepairs) and run selexprep on the merged reads as single-end."
             ),
         },
     )

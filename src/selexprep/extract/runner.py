@@ -135,16 +135,16 @@ def _refusal_reason(library_report: LibraryReport) -> str | None:
         return (
             f"LibraryReport status is UNABLE_TO_INFER "
             f"(reason: {library_report.failure_reason or 'unspecified'}). "
-            "Pass --override-primer-5p / --override-primer-3p (and the "
-            "runner will promote extraction_mode + status), or hand-edit "
-            "the LibraryReport JSON to proceed."
+            "Pass --override-primer-5p / --override-primer-3p; extract then "
+            "treats the report as MEDIUM. Or hand-edit the LibraryReport JSON "
+            "to proceed."
         )
     if library_report.extraction_mode == "UNABLE_TO_EXTRACT":
         return (
             f"LibraryReport extraction_mode is UNABLE_TO_EXTRACT "
             f"(reason: {library_report.failure_reason or 'unspecified'}). "
-            "Pass --override-primer-5p / --override-primer-3p (and the "
-            "runner will promote extraction_mode + status), or hand-edit "
+            "Pass --override-primer-5p / --override-primer-3p; extract then "
+            "picks the extraction mode from which primers are set. Or hand-edit "
             "the LibraryReport JSON to proceed."
         )
     return None
@@ -703,7 +703,9 @@ def run_extract(
     # hatch can clear the UNABLE state.
     refusal = _refusal_reason(library_report)
     if refusal is not None:
-        logger.warning("Refusing to extract: %s", refusal)
+        # Not a warning: the caller prints skipped_reason (extract) or records
+        # it in run_summary.tsv (run), so a warning here printed it twice.
+        logger.info("Refusing to extract: %s", refusal)
         return ExtractResult(skipped_reason=refusal)
 
     # When override is set but rebuild is NOT, redirect outputs to a
@@ -712,6 +714,11 @@ def run_extract(
     if has_override and not rebuild:
         outdir = outdir / "overridden"
         outdir.mkdir(parents=True, exist_ok=True)
+
+    # Every extraction rewrites these two, whatever its rounds or mode, so the
+    # per-round checks below miss a second extract with other rounds or another
+    # mode in the same outdir: refuse here, before any work.
+    _check_no_clobber([outdir / "trim_reports.json", outdir / "selexprep_manifest.json"], rebuild)
 
     # When rebuild + override: read baseline manifest + trim_reports BEFORE
     # the per-round outputs get overwritten, so we can emit extract_diff.tsv.

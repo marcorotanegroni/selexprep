@@ -11,12 +11,18 @@ From: python:3.12-slim
 #   apptainer run selexprep.sif run accessions.tsv --outdir out
 #
 # This recipe installs selexprep from the local checkout (the %files section
-# below). To build from PyPI instead, drop the %files block and use a one-line
-# %post:
-#     python -m pip install --no-cache-dir selexprep==0.4.8
+# below). To build from PyPI instead, drop the %files block and, in %post,
+# replace `/opt/selexprep` with `selexprep==0.4.8`.
 #
-# cutadapt is a declared pip dependency invoked as a subprocess at runtime; its
-# manylinux wheel runs on the debian-slim base, so no apt package is required.
+# cutadapt is a declared pip dependency, run as a subprocess; no apt package for
+# it is needed. cutadapt and dnaio publish manylinux wheels for x86_64 only. On
+# arm64 pip compiles them from source, so %post adds gcc and libc6-dev for the
+# build and removes them afterwards.
+#
+# A prebuilt image is on BioContainers, so you may not need to build one:
+#   apptainer exec docker://quay.io/biocontainers/selexprep:0.4.8--pyhdfd78af_0 selexprep --help
+# (tags: https://quay.io/repository/biocontainers/selexprep?tab=tags; that image
+# is linux/amd64 only).
 
 %files
     pyproject.toml /opt/selexprep/pyproject.toml
@@ -25,8 +31,14 @@ From: python:3.12-slim
     src /opt/selexprep/src
 
 %post
+    set -e
+    apt-get update
+    apt-get install -y --no-install-recommends gcc libc6-dev
     python -m pip install --upgrade pip
     python -m pip install --no-cache-dir /opt/selexprep
+    apt-get purge -y gcc libc6-dev
+    apt-get autoremove -y
+    rm -rf /var/lib/apt/lists/*
 
 %test
     selexprep --help > /dev/null

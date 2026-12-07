@@ -6,11 +6,18 @@ primers. Prefer a fully offline, hands-on version? See the [examples](examples.m
 
 ## Install
 
+selexprep needs Python 3.10 or newer (the system Python on macOS is 3.9).
+
 ```bash
-pip install selexprep        # pulls in cutadapt
+python3 -m venv selexprep-env
+source selexprep-env/bin/activate    # Windows: selexprep-env\Scripts\activate
+python3 -m pip install selexprep     # pulls in cutadapt
+selexprep --version
 ```
 
-Working from a clone? `uv pip install -e .` from the repo root.
+Or with Bioconda: `mamba install -c conda-forge -c bioconda selexprep`. Other
+routes (BioContainers image, development install) are in the README's
+[Install](https://github.com/marcorotanegroni/selexprep#install) section.
 
 ## Preview, then run
 
@@ -23,6 +30,10 @@ printf "accession\nPRJNA615076\n" > accessions.tsv
 selexprep run accessions.tsv --outdir out
 ```
 
+PRJNA615076 is 11 paired-end rounds, about 300 MB from ENA, so expect several
+minutes. `run` prints a progress line for each stage on stderr, and its summary
+when it finishes.
+
 `run` chains `fetch → detect → extract → count → qc` for each accession and
 writes everything under `out/<accession>/`:
 
@@ -34,16 +45,31 @@ writes everything under `out/<accession>/`:
   deterministic hashes, captured parameters).
 - `qc/` — four diagnostic PNGs + `flags.yaml`.
 
+## Check the result
+
+1. `out/run_summary.tsv`: `status` is `OK` when every stage ran
+   ([other values](batch.md#run_summarytsv)).
+2. `out/PRJNA615076/library_report.json`: compare `status`, `primer_5p`,
+   `primer_3p` and `n_length_mode` with the publication
+   ([what to check](own-reads.md#check-what-detect-called)).
+3. `out/PRJNA615076/qc/flags.yaml`: the [QC flags](own-reads.md#qc-flags).
+4. To rank sequences across rounds, see
+   [After counting](https://github.com/marcorotanegroni/selexprep#after-counting).
+
 ## Running the stages yourself
 
-`run` exists because per-deposit details vary — notably **paired-end** layout
-(R1 passed positionally, R2 via `--paired-r2`) and per-round file naming. To
-drive the individual commands (`detect`, `extract`, `count`, `qc`) on a small
-local dataset, see [`01_offline_toy_pipeline.ipynb`](examples.md); for every flag and the
-local `--round-map` contract, see the [CLI reference](cli.md).
+`run` works on accessions only. For FASTQ files already on disk, run `detect`,
+`extract`, `count` and `qc` yourself: see
+[the basic recipe](own-reads.md#the-basic-recipe);
+[`01_offline_toy_pipeline.ipynb`](https://github.com/marcorotanegroni/selexprep/blob/main/examples/01_offline_toy_pipeline.ipynb)
+runs the same commands on synthetic data. Every flag is in the
+[CLI reference](cli.md), the round map in its [format](cli.md#round-map).
 
 ## When inference is uncertain
 
 If `detect` returns `status: UNABLE_TO_INFER`, `extract` refuses rather than
-guessing — supply `--override-primer-5p` / `--override-primer-3p` to proceed.
-See [Limitations](limitations.md) for what `selexprep` does and does not do.
+guessing — supply `--override-primer-5p` / `--override-primer-3p` to proceed
+([details](own-reads.md#when-detect-returns-unable_to_infer)). With `run`, the
+accession is marked `EXTRACT_REFUSED` in
+[`run_summary.tsv`](batch.md#run_summarytsv). See [Limitations](limitations.md)
+for what `selexprep` does and does not do.

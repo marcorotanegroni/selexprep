@@ -126,6 +126,73 @@ def get_ena_filereport(
     )
 
 
+ENA_HOST = "www.ebi.ac.uk"
+
+
+def describe_ena_error(exc: requests.RequestException, accession: str) -> tuple[str, bool]:
+    """Say in one line why a request to ENA failed, for the CLI and ``run``.
+
+    Returns the line and whether ENA refused the accession itself (HTTP 400 or
+    404: a bad argument, not a failure of the network or of the archive).
+    """
+    response = exc.response if isinstance(exc, requests.HTTPError) else None
+    if response is not None:
+        status = response.status_code
+        if status in (400, 404):
+            detail = _ena_error_message(response)
+            return (
+                f"ENA refused accession {accession!r} (HTTP {status})"
+                + (f": {detail}" if detail else "")
+                + ". Check the accession.",
+                True,
+            )
+        return (
+            f"ENA answered HTTP {status} for {accession!r}; this is the archive's "
+            "service, not the data: retry later.",
+            False,
+        )
+    if isinstance(exc, requests.HTTPError):
+        return f"ENA request for {accession!r} failed: {exc}", False
+    return (
+        f"cannot reach ENA ({ENA_HOST}): {_network_reason(exc)}. Check your "
+        "network/proxy (HTTPS_PROXY). Local FASTQs need no network.",
+        False,
+    )
+
+
+def _ena_error_message(response: requests.Response) -> str:
+    """The ``message`` of ENA's JSON error body, shortened; empty if there is none."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    message = payload.get("message") if isinstance(payload, dict) else None
+    if not isinstance(message, str):
+        return ""
+    # ENA's first sentence names the problem; the rest lists accession patterns.
+    message = " ".join(message.split()).split(". ")[0].rstrip(".")
+    return message if len(message) <= 160 else message[:157] + "..."
+
+
+def _network_reason(exc: requests.RequestException) -> str:
+    """Name the failure: the requests class, and the urllib3 cause when it adds one."""
+    if isinstance(exc, requests.Timeout):
+        return f"{type(exc).__name__}: no answer within --timeout-s"
+    names = [type(exc).__name__]
+    inner = exc.args[0] if exc.args else None
+    cause = getattr(inner, "reason", None)
+    if cause is not None and type(cause).__name__ not in names:
+        names.append(type(cause).__name__)
+    return names[0] + (f" ({names[1]})" if len(names) > 1 else "")
+
+
+def format_size(n_bytes: int) -> str:
+    """Bytes as MB, or GB from 1 GB up (decimal units, one decimal)."""
+    if n_bytes >= 1_000_000_000:
+        return f"{n_bytes / 1e9:.1f} GB"
+    return f"{n_bytes / 1e6:.1f} MB"
+
+
 ENA_BROWSER_XML_URL = "https://www.ebi.ac.uk/ena/browser/api/xml/"
 # Sample accessions per XML request; keeps the URL short.
 _SAMPLE_XML_BATCH = 50

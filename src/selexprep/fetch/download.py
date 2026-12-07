@@ -145,6 +145,26 @@ def md5_file(path: Path, chunk: int = 1 << 20) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _download_error_reason(exc: requests.RequestException) -> str:
+    """``HTTP 403`` for an HTTP status, else the exception's class name."""
+    response = exc.response if isinstance(exc, requests.HTTPError) else None
+    if response is not None:
+        return f"HTTP {response.status_code}"
+    return type(exc).__name__
+
+
+def _log_failed_attempt(attempt: int, max_attempts: int, reason: str, name: str) -> None:
+    """Warn before each retry, naming the attempt about to start."""
+    if attempt < max_attempts:
+        logger.warning(
+            "retrying download (attempt %d/%d) after %s: %s",
+            attempt + 1,
+            max_attempts,
+            reason,
+            name,
+        )
+
+
 def stream_download(
     url: str,
     dest: Path,
@@ -166,6 +186,7 @@ def stream_download(
     except requests.RequestException:
         pass
 
+    last_reason = ""
     for attempt in range(1, max_attempts + 1):
         existing = dest.stat().st_size if dest.exists() else 0
 
@@ -188,31 +209,25 @@ def stream_download(
                     if chunk:
                         fh.write(chunk)
         except requests.RequestException as e:
-            logger.warning(
-                "    [attempt %d/%d] download error for %s: %s",
-                attempt,
-                max_attempts,
-                dest.name,
-                e,
-            )
-            time.sleep(2**attempt)
+            last_reason = _download_error_reason(e)
+            _log_failed_attempt(attempt, max_attempts, last_reason, dest.name)
+            logger.debug("    download error for %s: %s", dest.name, e)
+            if attempt < max_attempts:
+                time.sleep(2**attempt)
             continue
 
         got = dest.stat().st_size if dest.exists() else 0
         if total_size and got != total_size:
-            logger.warning(
-                "    [attempt %d/%d] size mismatch for %s: got %d, expected %d",
-                attempt,
-                max_attempts,
-                dest.name,
-                got,
-                total_size,
-            )
-            time.sleep(2**attempt)
+            last_reason = f"a size mismatch (got {got} of {total_size} bytes)"
+            _log_failed_attempt(attempt, max_attempts, last_reason, dest.name)
+            if attempt < max_attempts:
+                time.sleep(2**attempt)
             continue
         break
     else:
-        logger.error("    exhausted %d attempts downloading %s", max_attempts, dest.name)
+        logger.error(
+            "download failed after %d attempts (last: %s): %s", max_attempts, last_reason, dest.name
+        )
         return False
 
     if expected_md5:

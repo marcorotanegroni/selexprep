@@ -4,22 +4,27 @@
 #SBATCH --time=12:00:00
 #SBATCH --mem=64G
 #SBATCH --output=regenerate_reports-%j.log
-#SBATCH --partition=dgx5highpriority
 
+# Maintainer script: you do not need it to run the notebooks, which read the
+# reports already committed under examples/data/.
+#
 # Regenerates the cached LibraryReports that
 # examples/02_library_report_interpretation.ipynb reads (examples/data/), with
-# the checked-out version. Submit from the repository root:
+# the checked-out version. Run it from the repository root of a uv-managed
+# clone, either directly or through SLURM (the #SBATCH lines are ignored by bash):
 #
+#   bash examples/regenerate_reports.sh
 #   sbatch examples/regenerate_reports.sh
 #
 # Uses the Tier-1 FASTQs under benchmarks/results/<accession>/ when they are
 # there; otherwise fetches them first (network). detect is called as the
 # Tier-1 Snakefile calls it (R1 positionally, R2 via --paired-r2, the fetched
-# rounds.tsv).
+# rounds.tsv). Set UV='python3 -m uv' if uv is only pip-installed (e.g. on a
+# cluster).
 set -euo pipefail
 
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
-SP="python3 -m uv run --frozen selexprep"
+SP="${UV:-uv} run --frozen selexprep"
 $SP --version
 
 for acc in PRJNA615076 PRJEB62495 PRJNA1395820 PRJEB70964; do
@@ -39,4 +44,3 @@ for acc in PRJNA615076 PRJEB62495 PRJNA1395820 PRJEB70964; do
     cp "$out/library_report.json" "examples/data/$acc.library_report.json"
     rm -rf "$out"
 done
-echo FINITO
